@@ -1,33 +1,27 @@
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashSet};
 use std::fs;
+use std::fs::DirEntry;
 use std::io::Error;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::node::Node;
-use crate::progress::ORDERING;
-use crate::progress::Operation;
-use crate::progress::PAtomicInfo;
-use crate::progress::RuntimeErrors;
-use crate::utils::is_filtered_out_due_to_file_time;
-use crate::utils::is_filtered_out_due_to_invert_regex;
-use crate::utils::is_filtered_out_due_to_regex;
+use crate::node::{FileTime, Node, NodeKind, build_node, compute_node_size};
+use crate::platform::{MetadataTuple, get_entry_metadata, tuple_from_metadata};
+use crate::progress::{ORDERING, Operation, PAtomicInfo, RuntimeErrors};
+use crate::utils::{
+    is_filtered_out_due_to_file_time, is_filtered_out_due_to_invert_regex,
+    is_filtered_out_due_to_regex,
+};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use regex::Regex;
-use std::path::Path;
-use std::path::PathBuf;
-
-use std::collections::HashSet;
-
 use rustc_hash::FxHashSet;
 
-use crate::node::build_node;
-use std::fs::DirEntry;
-
-use crate::node::FileTime;
-use crate::platform::{MetadataTuple, get_metadata, tuple_from_metadata};
+// Only pay rayon's per-directory parallel iterator overhead for wide
+// directories; smaller directories already run in parallel across tasks via
+// `rayon::scope`.
+const PARALLEL_ENTRY_THRESHOLD: usize = 64;
 
 #[derive(Debug)]
 pub enum Operator {
@@ -57,6 +51,17 @@ pub struct WalkData<'a> {
     // path in `process_entry` can skip the function call entirely when no
     // filter flags are set.
     pub has_any_filter: bool,
+    // Maximum number of non-hardlinked direct file children to keep per
+    // directory (`None` keeps all files). Direct files ranked below the top K
+    // by `(size, name)` are folded directly into their parent directory's size
+    // without allocating a `PathBuf` or `Node`.
+    pub max_file_children_per_dir: Option<usize>,
+    // Maximum display depth (`usize::MAX` when unbounded). At `depth >= max_depth`
+    // non-hardlinked direct files can never be displayed and are folded.
+    pub max_depth: usize,
+    // Mirrors `--only-dir` (false when `--file-types` is active). Below depth 0
+    // non-hardlinked direct files are never displayed and are folded.
+    pub only_dir: bool,
 }
 
 // Per-directory bookkeeping used during the parallel walk. Each directory gets
@@ -73,7 +78,8 @@ struct PendingDir {
     // subdirectory task. Each completion decrements by 1. Reaching 0
     // means this directory and all descendants are done.
     pending: AtomicUsize,
-    children: Mutex<Vec<Node>>,
+    // (child Nodes, folded size/max-time of pruned non-hardlinked direct files)
+    children: Mutex<(Vec<Node>, u64)>,
     // Cached stat for this directory, set once at `walk_dir` entry and
     // consumed at `finalize_chain`. Avoids a second stat per directory
     // (one for the is_dir/is_file branching, one to build the Node).
@@ -81,6 +87,107 @@ struct PendingDir {
     // Just the info we need, ~120 B/dir smaller, and `Copy`.
     // `None` means the stat failed (broken symlink, raced deletion, ...).
     cached_metadata: OnceLock<Option<MetadataTuple>>,
+    cached_kind: OnceLock<NodeKind>,
+}
+
+#[inline]
+fn fold_size(acc: &mut u64, size: u64, by_filetime: bool) {
+    if by_filetime {
+        if size > *acc {
+            *acc = size;
+        }
+    } else {
+        *acc += size;
+    }
+}
+
+#[inline]
+fn join_exact_path(parent: &Path, entry: &DirEntry) -> PathBuf {
+    let name = entry.file_name();
+    let mut p = PathBuf::with_capacity(parent.as_os_str().len() + 1 + name.len());
+    p.push(parent);
+    p.push(&name);
+    p
+}
+
+#[inline]
+fn join_exact_boxed(parent: &Path, entry: &DirEntry) -> Box<Path> {
+    join_exact_path(parent, entry).into_boxed_path()
+}
+
+#[inline]
+fn effective_file_limit(dir_depth: usize, walk_data: &WalkData) -> Option<usize> {
+    if dir_depth >= walk_data.max_depth || (walk_data.only_dir && dir_depth > 0) {
+        Some(0)
+    } else {
+        walk_data.max_file_children_per_dir
+    }
+}
+
+struct DirBatch {
+    kept: Vec<Node>,
+    top_k: BinaryHeap<Reverse<Node>>,
+    folded_size: u64,
+    file_count: u64,
+    total_file_size: u64,
+    spawned_subdirs: bool,
+}
+
+impl DirBatch {
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            kept: Vec::new(),
+            top_k: match limit {
+                Some(k) if k > 0 => BinaryHeap::with_capacity(k.min(64)),
+                _ => BinaryHeap::new(),
+            },
+            folded_size: 0,
+            file_count: 0,
+            total_file_size: 0,
+            spawned_subdirs: false,
+        }
+    }
+
+    fn merge(mut self, mut other: Self, limit: Option<usize>, by_filetime: bool) -> Self {
+        if self.kept.len() < other.kept.len() {
+            std::mem::swap(&mut self.kept, &mut other.kept);
+        }
+        self.kept.extend(other.kept);
+        fold_size(&mut self.folded_size, other.folded_size, by_filetime);
+        self.file_count += other.file_count;
+        self.total_file_size += other.total_file_size;
+        self.spawned_subdirs |= other.spawned_subdirs;
+
+        if let Some(k) = limit
+            && k > 0
+        {
+            if self.top_k.len() < other.top_k.len() {
+                std::mem::swap(&mut self.top_k, &mut other.top_k);
+            }
+            for Reverse(node) in other.top_k {
+                if self.top_k.len() < k {
+                    self.top_k.push(Reverse(node));
+                } else if let Some(min_node) = self.top_k.peek() {
+                    if node > min_node.0 {
+                        let Reverse(evicted) = self.top_k.pop().unwrap();
+                        fold_size(&mut self.folded_size, evicted.size, by_filetime);
+                        self.top_k.push(Reverse(node));
+                    } else {
+                        fold_size(&mut self.folded_size, node.size, by_filetime);
+                    }
+                }
+            }
+        }
+        self
+    }
+
+    fn into_children(mut self) -> (Vec<Node>, u64) {
+        if !self.top_k.is_empty() {
+            self.kept.reserve(self.top_k.len());
+            self.kept.extend(self.top_k.into_iter().map(|r| r.0));
+        }
+        (self.kept, self.folded_size)
+    }
 }
 
 pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
@@ -90,15 +197,23 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
     let mut inodes: FxHashSet<(u64, u64)> = FxHashSet::default();
     let mut top_level_nodes: Vec<Node> = Vec::new();
 
-    for d in dirs {
-        walk_data.progress_data.clear_state(&d);
+    // Check symlink status of each root upfront so we know whether any root
+    // could alias another root via a symlink when skipping nlink == 1 tracking.
+    let roots: Vec<(PathBuf, bool)> = dirs
+        .into_iter()
+        .map(|d| {
+            let is_sym = fs::symlink_metadata(&d)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            (d, is_sym)
+        })
+        .collect();
+    let any_root_is_symlink = roots.iter().any(|(_, is_sym)| *is_sym);
+    let skip_single_link_inodes =
+        walk_data.use_apparent_size || (!walk_data.follow_links && !any_root_is_symlink);
 
-        // A root passed on the command line that *is* a symlink-to-dir gets
-        // followed regardless of `follow_links`. This preserves the existing
-        // behavior.
-        let root_is_symlink = fs::symlink_metadata(&d)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
+    for (d, root_is_symlink) in roots {
+        walk_data.progress_data.clear_state(&d);
 
         // Synthetic outer parent above the root. Lets `finalize_chain` build
         // the root's Node via the same code path as every other directory: it
@@ -112,8 +227,9 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
             is_symlink: false,
             parent: None,
             pending: AtomicUsize::new(1),
-            children: Mutex::new(Vec::new()),
+            children: Mutex::new((Vec::new(), 0)),
             cached_metadata: OnceLock::new(),
+            cached_kind: OnceLock::new(),
         });
         let root = Arc::new(PendingDir {
             dir: d,
@@ -123,14 +239,15 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
             // Sentinel +1: ensures subdirectory tasks can't bubble through
             // finalize_chain until the root's own scan is done.
             pending: AtomicUsize::new(1),
-            children: Mutex::new(Vec::new()),
+            children: Mutex::new((Vec::new(), 0)),
             cached_metadata: OnceLock::new(),
+            cached_kind: OnceLock::new(),
         });
 
         // Single scope per root: all descendant work runs as flat tasks inside
         // it, so stack depth is O(1) regardless of tree depth.
         rayon::scope(|s| {
-            s.spawn(move |s| walk_dir(s, root, walk_data));
+            s.spawn(move |s| walk_dir(s, root, walk_data, skip_single_link_inodes));
         });
 
         walk_data
@@ -138,7 +255,7 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
             .state
             .store(Operation::PREPARING, ORDERING);
 
-        let mut outer_children = std::mem::take(&mut *outer.children.lock().unwrap());
+        let mut outer_children = std::mem::take(&mut outer.children.lock().unwrap().0);
         if let Some(node) = outer_children.pop()
             && let Some(cleaned) = clean_inodes(node, &mut inodes, walk_data)
         {
@@ -149,42 +266,61 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
 }
 
 // Remove files which have the same inode, we don't want to double count them.
-fn clean_inodes(x: Node, inodes: &mut FxHashSet<(u64, u64)>, walk_data: &WalkData) -> Option<Node> {
+fn clean_inodes(
+    mut x: Node,
+    inodes: &mut FxHashSet<(u64, u64)>,
+    walk_data: &WalkData,
+) -> Option<Node> {
+    if clean_inodes_in_place(&mut x, inodes, walk_data) {
+        Some(x)
+    } else {
+        None
+    }
+}
+
+fn clean_inodes_in_place(
+    x: &mut Node,
+    inodes: &mut FxHashSet<(u64, u64)>,
+    walk_data: &WalkData,
+) -> bool {
     if !walk_data.use_apparent_size
         && let Some(id) = x.inode_device
         && !inodes.insert(id)
     {
-        return None;
+        return false;
     }
 
-    // Sort Nodes so iteration order is predictable
-    let mut tmp: Vec<_> = x.children;
-    tmp.sort_by(sort_by_inode);
-    let new_children: Vec<_> = tmp
-        .into_iter()
-        .filter_map(|c| clean_inodes(c, inodes, walk_data))
-        .collect();
+    // Sort children for predictable hardlink dedup order only when dedup is
+    // active. Non-hardlinked leaf files (`inode_device.is_none()` and empty
+    // `children`) never touch `inodes`, so partition tracked/branch entries to
+    // the front in O(n) and sort only that prefix. `sort_by_inode` is a strict
+    // total order, so `sort_unstable_by` matches `sort_by` without allocating a
+    // merge buffer.
+    if !walk_data.use_apparent_size && x.children.len() > 1 {
+        let mut tracked_len = 0;
+        for i in 0..x.children.len() {
+            if x.children[i].inode_device.is_some() || !x.children[i].children.is_empty() {
+                x.children.swap(tracked_len, i);
+                tracked_len += 1;
+            }
+        }
+        if tracked_len > 1 {
+            x.children[..tracked_len].sort_unstable_by(sort_by_inode);
+        }
+    }
 
-    let actual_size = if walk_data.by_filetime.is_some() {
-        // If by_filetime is Some, directory 'size' is the maximum filetime among child files instead of disk size
-        new_children
-            .iter()
-            .map(|c| c.size)
-            .chain(std::iter::once(x.size))
-            .max()
-            .unwrap_or(0)
-    } else {
-        // If by_filetime is None, directory 'size' is the sum of disk sizes or file counts of child files
-        x.size + new_children.iter().map(|c| c.size).sum::<u64>()
-    };
-
-    Some(Node {
-        name: x.name,
-        size: actual_size,
-        children: new_children,
-        inode_device: x.inode_device,
-        depth: x.depth,
-    })
+    let by_filetime = walk_data.by_filetime.is_some();
+    let mut agg = x.size;
+    x.children.retain_mut(|c| {
+        if clean_inodes_in_place(c, inodes, walk_data) {
+            fold_size(&mut agg, c.size, by_filetime);
+            true
+        } else {
+            false
+        }
+    });
+    x.size = agg;
+    true
 }
 
 fn sort_by_inode(a: &Node, b: &Node) -> std::cmp::Ordering {
@@ -246,7 +382,6 @@ fn filter_needs_metadata(walk_data: &WalkData) -> bool {
 // through to `build_node` afterwards, so we never stat the same file
 // twice on a filter-active walk.
 fn ignore_file(
-    entry: &DirEntry,
     path: &Path,
     file_type: std::fs::FileType,
     metadata: Option<&MetadataTuple>,
@@ -258,7 +393,10 @@ fn ignore_file(
         return true;
     }
 
-    let is_dot_file = entry.file_name().to_str().unwrap_or("").starts_with('.');
+    let is_dot_file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|s| s.starts_with('.'));
 
     if !walk_data.allowed_filesystems.is_empty()
         && let Some((_size, Some((_id, dev)), _gunk)) = metadata
@@ -328,6 +466,7 @@ fn walk_dir<'scope>(
     scope: &rayon::Scope<'scope>,
     pending: Arc<PendingDir>,
     walk_data: &'scope WalkData<'scope>,
+    skip_single_link_inodes: bool,
 ) {
     let md_result = if pending.is_symlink {
         fs::metadata(&pending.dir)
@@ -342,7 +481,17 @@ fn walk_dir<'scope>(
         ),
         Err(_) => (false, false, None),
     };
+    let dir_kind = if is_dir_path {
+        NodeKind::Dir
+    } else if is_file_path {
+        NodeKind::File
+    } else {
+        NodeKind::Other
+    };
     let _ = pending.cached_metadata.set(tuple);
+    let _ = pending.cached_kind.set(dir_kind);
+
+    let mut leaf_batch: Option<(Vec<Node>, u64)> = None;
 
     if is_dir_path {
         // EINTR is the only retryable error. Looping iteratively (rather than
@@ -380,35 +529,95 @@ fn walk_dir<'scope>(
                 continue;
             }
 
-            // Commit point: from here on we mutate `pending`. File nodes
-            // are accumulated thread-locally by rayon's collect (no lock
-            // contention in the hot loop) and merged with one extend.
-            // Subdirs spawn from inside process_entry and bubble their own
-            // Node in via finalize_chain later; those still take the lock,
-            // but at most once per subdir.
-            //
-            // Pre-reserve children capacity to `collected.len()` (an upper
-            // bound: every entry contributes at most one child Node, either
-            // as a file via the extend below or as a subdir via bubble-up
-            // in finalize_chain).
-            {
-                let mut children = pending.children.lock().unwrap();
-                children.reserve(collected.len());
+            let file_limit = effective_file_limit(pending.depth, walk_data);
+            let by_filetime = walk_data.by_filetime.is_some();
+
+            let batch = if collected.len() < PARALLEL_ENTRY_THRESHOLD {
+                let mut batch = DirBatch::new(file_limit);
+                for r in collected {
+                    match r {
+                        Ok(entry) => process_entry(
+                            scope,
+                            &pending,
+                            &entry,
+                            walk_data,
+                            skip_single_link_inodes,
+                            file_limit,
+                            by_filetime,
+                            &mut batch,
+                        ),
+                        Err(failed) => record_error(&failed, &pending.dir, walk_data),
+                    }
+                }
+                batch
+            } else {
+                collected
+                    .into_par_iter()
+                    .fold(
+                        || DirBatch::new(file_limit),
+                        |mut batch, r| {
+                            match r {
+                                Ok(entry) => process_entry(
+                                    scope,
+                                    &pending,
+                                    &entry,
+                                    walk_data,
+                                    skip_single_link_inodes,
+                                    file_limit,
+                                    by_filetime,
+                                    &mut batch,
+                                ),
+                                Err(failed) => record_error(&failed, &pending.dir, walk_data),
+                            }
+                            batch
+                        },
+                    )
+                    .reduce(
+                        || DirBatch::new(file_limit),
+                        |a, b| a.merge(b, file_limit, by_filetime),
+                    )
+            };
+
+            if batch.file_count > 0 {
+                let prog_data = &walk_data.progress_data;
+                prog_data
+                    .num_files
+                    .fetch_add(batch.file_count as usize, ORDERING);
+                if batch.total_file_size > 0 {
+                    prog_data
+                        .total_file_size
+                        .fetch_add(batch.total_file_size, ORDERING);
+                }
             }
 
-            let file_nodes: Vec<Node> = collected
-                .into_par_iter()
-                .filter_map(|r| match r {
-                    Ok(entry) => process_entry(scope, &pending, &entry, walk_data),
-                    Err(failed) => {
-                        record_error(&failed, &pending.dir, walk_data);
-                        None
-                    }
-                })
-                .collect();
+            let spawned_subdirs = batch.spawned_subdirs;
+            let (file_nodes, folded_size) = batch.into_children();
 
-            if !file_nodes.is_empty() {
-                pending.children.lock().unwrap().extend(file_nodes);
+            if !spawned_subdirs {
+                // Leaf directory: no child tasks hold a reference to `pending`,
+                // so we can build its Node without touching `pending.children`.
+                leaf_batch = Some((file_nodes, folded_size));
+            } else {
+                let (parent, children, total_folded) = {
+                    let mut children_guard = pending.children.lock().unwrap();
+                    if children_guard.0.is_empty() {
+                        children_guard.0 = file_nodes;
+                    } else if !file_nodes.is_empty() {
+                        children_guard.0.extend(file_nodes);
+                    }
+                    children_guard.1 = folded_size;
+                    if pending.pending.fetch_sub(1, AtomicOrdering::Relaxed) != 1 {
+                        return;
+                    }
+                    let Some(parent) = pending.parent.clone() else {
+                        return;
+                    };
+                    let (children, folded) = std::mem::take(&mut *children_guard);
+                    (parent, children, folded)
+                };
+                let node = finish_pending_node(pending, children, total_folded, walk_data);
+                finalize_chain_from_parent(parent, node, walk_data);
+                return;
             }
             break;
         }
@@ -418,111 +627,90 @@ fn walk_dir<'scope>(
         editable_error.file_not_found.insert(bad_file);
     }
 
+    if let Some((children, folded_size)) = leaf_batch {
+        let Some(parent) = pending.parent.clone() else {
+            return;
+        };
+        let node = finish_pending_node(pending, children, folded_size, walk_data);
+        finalize_chain_from_parent(parent, node, walk_data);
+        return;
+    }
+
     finalize_chain(pending, walk_data);
 }
 
-// Returns the file's Node when the entry is a file (so the caller can
-// gather it via rayon's collect). Returns None for ignored entries and
-// for subdirectories. Subdirs spawn a walk task and contribute their
-// Node later via finalize_chain instead.
+#[allow(clippy::too_many_arguments)]
 fn process_entry<'scope>(
     scope: &rayon::Scope<'scope>,
     pending: &Arc<PendingDir>,
     entry: &DirEntry,
     walk_data: &'scope WalkData<'scope>,
-) -> Option<Node> {
-    // Compute path + file_type once per entry and thread them through.
-    // `entry.path()` allocates a PathBuf; `entry.file_type()` can require a
-    // stat on filesystems without d_type support. Previously each was called
-    // up to 3 times per entry.
-    let path = entry.path();
-    let file_type = entry.file_type().ok()?;
-    // Fetch metadata at most once per entry. Without filters, the
-    // per-file stat lives inside `build_node` as before. With filters,
-    // we used to stat twice — once in `ignore_file` for the filter
-    // check, once in `build_node` to actually build the Node. Now we
-    // fetch once and thread the tuple through.
-    //
-    // Use the user's `use_apparent_size` flag at fetch time so the
-    // tuple is already in the form `build_node` wants. `ignore_file`
-    // discards the size field, so this is harmless for the filter
-    // logic but means the tuple can be reused unchanged below.
-    let mut prefetched: Option<MetadataTuple> = None;
-    // Fast path: no filters means `ignore_file` has nothing to do. On a
-    // default walk this avoids a function call, a HashSet probe, and an
-    // OsString allocation for `file_name` per entry. We still need to honour
-    // `ignore_hidden` separately when no other filters are set.
+    skip_single_link_inodes: bool,
+    file_limit: Option<usize>,
+    by_filetime: bool,
+    batch: &mut DirBatch,
+) {
+    let Ok(file_type) = entry.file_type() else {
+        return;
+    };
+    let is_symlink = file_type.is_symlink();
+    let mut path_opt: Option<PathBuf> = None;
+    let mut prefetched: Option<(MetadataTuple, bool)> = None;
+
+    // Fast path: no filters means `ignore_file` has nothing to do and we can
+    // avoid allocating `entry.path()` entirely for files that get folded.
     if walk_data.has_any_filter {
+        let path = entry.path();
         if filter_needs_metadata(walk_data) {
-            let follow_links = walk_data.follow_links && file_type.is_symlink();
-            prefetched = get_metadata(&path, walk_data.use_apparent_size, follow_links);
+            prefetched = get_entry_metadata(
+                entry,
+                Some(&path),
+                walk_data.use_apparent_size,
+                walk_data.follow_links,
+                is_symlink,
+            );
         }
-        if ignore_file(entry, &path, file_type, prefetched.as_ref(), walk_data) {
-            return None;
+        if ignore_file(
+            &path,
+            file_type,
+            prefetched.as_ref().map(|(t, _)| t),
+            walk_data,
+        ) {
+            return;
         }
+        path_opt = Some(path);
     } else if walk_data.ignore_hidden && entry.file_name().to_str().unwrap_or("").starts_with('.') {
-        return None;
+        return;
     }
-    let data = entry.file_type().ok()?;
-    let is_symlink = data.is_symlink();
 
     // If the entry is a directory we'll spawn off a new task to walk it.
-    if data.is_dir() || (walk_data.follow_links && is_symlink) {
+    if file_type.is_dir() || (walk_data.follow_links && is_symlink) {
         // Increment must happen before scope.spawn so a fast child's decrement
         // can never observe pending = 0 before this walk_dir's finalize_chain
         // runs. It can be Relaxed ordering because rayon's scope spawn does
         // its own fencing.
         pending.pending.fetch_add(1, AtomicOrdering::Relaxed);
+        batch.spawned_subdirs = true;
 
+        let dir_path = path_opt.unwrap_or_else(|| join_exact_path(&pending.dir, entry));
         let child = Arc::new(PendingDir {
-            dir: entry.path(),
+            dir: dir_path,
             depth: pending.depth + 1,
             is_symlink,
             parent: Some(pending.clone()),
             pending: AtomicUsize::new(1),
-            children: Mutex::new(Vec::new()),
+            children: Mutex::new((Vec::new(), 0)),
             cached_metadata: OnceLock::new(),
+            cached_kind: OnceLock::new(),
         });
-        scope.spawn(move |s| walk_dir(s, child, walk_data));
-        return None;
+        scope.spawn(move |s| walk_dir(s, child, walk_data, skip_single_link_inodes));
+        return;
     }
 
-    // Under `-f` / `--filecount` without metadata-needing filters,
-    // the file's `MetadataTuple` is mostly thrown away, so we create
-    // a fake `MetadataTuple` to avoid the syscall.
-    //
-    // `node_from_tuple` sets size to 1 unconditionally and the time
-    // fields are only consulted when `-M` / `-A` / `-y` are active.
-    // The only field actually consumed downstream is `inode_device`
-    // for `clean_inodes` dedup, and both halves are available
-    // without a syscall:
-    //
-    //   * `inode` comes from `getdents64`'s `d_ino` (already returned
-    //     from the `read_dir` that gave us this entry; surfaced via
-    //     `DirEntry::ino()` on unix). On Linux's getdents64, d_ino
-    //     matches statx's stx_ino — confirmed by the kernel's filldir
-    //     callback, which copies the inode straight from the dentry.
-    //
-    //   * `dev` is the parent directory's dev. Cross-mount transitions
-    //     can only happen at directory boundaries, and each such
-    //     boundary is a fresh `walk_dir` invocation that re-stats the
-    //     mount point — so within a single dir's child list, every
-    //     non-directory entry shares its dev with the parent.
-    //
-    // Synthesise the tuple instead of statting. Gated three ways:
-    // (a) prefetched is None — no filter wanted metadata. This
-    //     transitively guarantees no time filter (`-M` / `-A` / `-y`)
-    //     is set, because `filter_needs_metadata()` returns true under
-    //     any of those. With no time filter, the synthesised `times=0`
-    //     are inert downstream: `is_filtered_out_due_to_file_time(&None,
-    //     _)` short-circuits to false in `node_from_tuple`.
-    // (b) `-f` is on — otherwise size/times do matter for display.
-    // (c) `-L` is off — under follow_links, a symlink-to-file would
-    //     have been dedup'd against its target via stat-follow; d_ino
-    //     gives the symlink's own inode, a different key. Falling back
-    //     to the stat path under `-L` preserves previous behavior.
-    // Unix-gated: on Windows there's no cheap `d_ino`-equivalent in
-    // `DirEntry`, so the existing stat path keeps running there.
+    // Under `-f` / `--filecount` without metadata-needing filters, synthesize
+    // the tuple from `d_ino` + parent dev to avoid per-file `statx`. Because we
+    // don't read `st_nlink`, mark `multiple_links = true` so hardlinks still go
+    // through `clean_inodes`.
     #[cfg(target_family = "unix")]
     if prefetched.is_none() && walk_data.by_filecount && !walk_data.follow_links {
         use std::os::unix::fs::DirEntryExt;
@@ -533,60 +721,175 @@ fn process_entry<'scope>(
             .flatten()
             .and_then(|t| t.1.map(|(_, dev)| dev))
             .unwrap_or(0);
-        prefetched = Some((0, Some((entry.ino(), parent_dev)), (0, 0, 0)));
+        prefetched = Some(((0, Some((entry.ino(), parent_dev)), (0, 0, 0)), true));
     }
 
-    let node = build_node(
-        entry.path(),
-        vec![],
-        prefetched,
-        is_symlink,
-        data.is_file(),
-        pending.depth,
-        walk_data,
-    );
+    let Some((mut tuple, multiple_links)) = prefetched.or_else(|| {
+        get_entry_metadata(
+            entry,
+            path_opt.as_deref(),
+            walk_data.use_apparent_size,
+            walk_data.follow_links,
+            is_symlink,
+        )
+    }) else {
+        batch.file_count += 1;
+        return;
+    };
 
-    let prog_data = &walk_data.progress_data;
-    prog_data.num_files.fetch_add(1, ORDERING);
-    if let Some(ref n) = node {
-        prog_data.total_file_size.fetch_add(n.size, ORDERING);
+    // When `follow_links` is off and no root is a symlink, `lstat` returns each
+    // entry's own inode (including symlinks); `nlink == 1` means no other path
+    // in the walk can share that inode, so it can skip `clean_inodes` tracking.
+    let needs_inode_dedup = !walk_data.use_apparent_size
+        && tuple.1.is_some()
+        && (!skip_single_link_inodes || multiple_links);
+    if !needs_inode_dedup {
+        tuple.1 = None;
     }
-    node
+
+    let path_for_filter = if walk_data.has_any_filter {
+        path_opt.as_deref()
+    } else {
+        None
+    };
+    let is_regular_file = file_type.is_file();
+    let file_size = compute_node_size(path_for_filter, &tuple, is_regular_file, walk_data);
+
+    batch.file_count += 1;
+    batch.total_file_size += file_size;
+
+    let kind = if is_symlink {
+        NodeKind::Symlink
+    } else if is_regular_file {
+        NodeKind::File
+    } else {
+        NodeKind::Other
+    };
+
+    if needs_inode_dedup || file_limit.is_none() {
+        let name = path_opt
+            .map(PathBuf::into_boxed_path)
+            .unwrap_or_else(|| join_exact_boxed(&pending.dir, entry));
+        batch.kept.push(Node {
+            name,
+            size: file_size,
+            children: Vec::new(),
+            inode_device: tuple.1,
+            depth: pending.depth as u32,
+            kind,
+        });
+        return;
+    }
+
+    let k = file_limit.unwrap();
+    if k == 0 {
+        fold_size(&mut batch.folded_size, file_size, by_filetime);
+        return;
+    }
+
+    if batch.top_k.len() < k {
+        let name = path_opt
+            .map(PathBuf::into_boxed_path)
+            .unwrap_or_else(|| join_exact_boxed(&pending.dir, entry));
+        batch.top_k.push(Reverse(Node {
+            name,
+            size: file_size,
+            children: Vec::new(),
+            inode_device: None,
+            depth: pending.depth as u32,
+            kind,
+        }));
+        return;
+    }
+
+    // Compare against the smallest retained entry before allocating a full
+    // `PathBuf`. Because all siblings in `pending` share the same parent
+    // directory, comparing file names breaks size ties identically to `Path::cmp`.
+    let dominates_min = {
+        let min_node = &batch.top_k.peek().unwrap().0;
+        if file_size != min_node.size {
+            file_size > min_node.size
+        } else {
+            match &path_opt {
+                Some(p) => p.as_path() > &*min_node.name,
+                None => {
+                    entry.file_name().as_os_str() > min_node.name.file_name().unwrap_or_default()
+                }
+            }
+        }
+    };
+
+    if !dominates_min {
+        fold_size(&mut batch.folded_size, file_size, by_filetime);
+        return;
+    }
+
+    let name = path_opt
+        .map(PathBuf::into_boxed_path)
+        .unwrap_or_else(|| join_exact_boxed(&pending.dir, entry));
+    let Reverse(evicted) = batch.top_k.pop().unwrap();
+    fold_size(&mut batch.folded_size, evicted.size, by_filetime);
+    batch.top_k.push(Reverse(Node {
+        name,
+        size: file_size,
+        children: Vec::new(),
+        inode_device: None,
+        depth: pending.depth as u32,
+        kind,
+    }));
+}
+
+fn finish_pending_node(
+    pending: Arc<PendingDir>,
+    children: Vec<Node>,
+    folded_size: u64,
+    walk_data: &WalkData,
+) -> Option<Node> {
+    let cached = pending.cached_metadata.get().copied().flatten();
+    let kind = pending
+        .cached_kind
+        .get()
+        .copied()
+        .unwrap_or(NodeKind::Other);
+    let is_symlink = pending.is_symlink;
+    let depth = pending.depth;
+    let dir = match Arc::try_unwrap(pending) {
+        Ok(owned) => owned.dir,
+        Err(arc) => arc.dir.clone(),
+    };
+    let mut node = build_node(
+        dir, children, cached, is_symlink, false, kind, depth, walk_data,
+    )?;
+    if folded_size > 0 {
+        fold_size(&mut node.size, folded_size, walk_data.by_filetime.is_some());
+    }
+    Some(node)
 }
 
 // Iteratively bubbles completions up the parent chain, taking exactly one
 // lock per directory along the way.
-//
-// Each iteration "completes" `pending`. We carry `node_to_push` between
-// iterations: it holds the previous level's built Node so we can push it
-// into `pending.children` in the same critical section as our own
-// decrement. That collapses what would otherwise be three separate locks
-// per directory (push from child, decrement, take children) into one.
-//
-// Termination paths:
-//   1. pending stays > 0 after decrement: not the last completer. Return
-//      with the prior level's Node already pushed into our children.
-//   2. pending hits 0 and parent is None: this is the synthetic outer
-//      created in `walk_it`. Its `children` now holds the finished root
-//      Node; `walk_it` drains it after `rayon::scope` returns.
-fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
-    let mut node_to_push: Option<Node> = None;
+fn finalize_chain(pending: Arc<PendingDir>, walk_data: &WalkData) {
+    finalize_chain_inner(pending, None, walk_data);
+}
+
+fn finalize_chain_from_parent(
+    parent: Arc<PendingDir>,
+    node_to_push: Option<Node>,
+    walk_data: &WalkData,
+) {
+    finalize_chain_inner(parent, node_to_push, walk_data);
+}
+
+fn finalize_chain_inner(
+    mut pending: Arc<PendingDir>,
+    mut node_to_push: Option<Node>,
+    walk_data: &WalkData,
+) {
     loop {
-        // Single critical section per directory: push the prior level's
-        // Node, decrement (atomically, since `pending` is a separate
-        // primitive from the children Vec), and (if we're the last
-        // completer) take our children so we can build our own Node
-        // outside the lock.
-        //
-        // The fetch_sub runs while holding the children mutex. That's not
-        // required for the atomic itself, but it lets the "am I last?"
-        // check and the subsequent `take` happen back-to-back without
-        // re-locking, and it serializes against any concurrent push from
-        // a sibling task that hasn't yet decremented.
-        let (parent, children) = {
+        let (parent, children, folded_size) = {
             let mut children_guard = pending.children.lock().unwrap();
             if let Some(n) = node_to_push.take() {
-                children_guard.push(n);
+                children_guard.0.push(n);
             }
             // Relaxed: the children mutex carries the happens-before edge
             // an Acquire fence would otherwise provide.
@@ -596,18 +899,10 @@ fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
             let Some(parent) = pending.parent.clone() else {
                 return;
             };
-            (parent, std::mem::take(&mut *children_guard))
+            let (children, folded) = std::mem::take(&mut *children_guard);
+            (parent, children, folded)
         };
-        let cached = pending.cached_metadata.get().copied().flatten();
-        node_to_push = build_node(
-            pending.dir.clone(),
-            children,
-            cached,
-            pending.is_symlink,
-            false,
-            pending.depth,
-            walk_data,
-        );
+        node_to_push = finish_pending_node(pending, children, folded_size, walk_data);
         pending = parent;
     }
 }
@@ -652,11 +947,12 @@ mod tests {
     #[cfg(test)]
     fn create_node() -> Node {
         Node {
-            name: PathBuf::new(),
+            name: PathBuf::new().into_boxed_path(),
             size: 10,
             children: vec![],
             inode_device: Some((5, 6)),
             depth: 0,
+            kind: NodeKind::File,
         }
     }
 
@@ -680,6 +976,9 @@ mod tests {
             progress_data: indicator.data.clone(),
             errors: Arc::new(Mutex::new(RuntimeErrors::default())),
             has_any_filter: true,
+            max_file_children_per_dir: None,
+            max_depth: usize::MAX,
+            only_dir: false,
         }
     }
 
@@ -723,27 +1022,30 @@ mod tests {
         use std::str::FromStr;
 
         let a = Node {
-            name: PathBuf::from_str("a").unwrap(),
+            name: PathBuf::from_str("a").unwrap().into_boxed_path(),
             size: 0,
             children: vec![],
             inode_device: Some((3, 66310)),
             depth: 0,
+            kind: NodeKind::File,
         };
 
         let b = Node {
-            name: PathBuf::from_str("b").unwrap(),
+            name: PathBuf::from_str("b").unwrap().into_boxed_path(),
             size: 0,
             children: vec![],
             inode_device: None,
             depth: 0,
+            kind: NodeKind::File,
         };
 
         let c = Node {
-            name: PathBuf::from_str("c").unwrap(),
+            name: PathBuf::from_str("c").unwrap().into_boxed_path(),
             size: 0,
             children: vec![],
             inode_device: Some((1, 66310)),
             depth: 0,
+            kind: NodeKind::File,
         };
 
         assert_eq!(sort_by_inode(&a, &b), Ordering::Greater);
@@ -768,11 +1070,11 @@ mod tests {
 
     #[cfg(test)]
     fn max_depth(node: &Node) -> usize {
-        let mut max = node.depth;
+        let mut max = node.depth as usize;
         let mut stack: Vec<&Node> = vec![node];
         while let Some(n) = stack.pop() {
-            if n.depth > max {
-                max = n.depth;
+            if n.depth as usize > max {
+                max = n.depth as usize;
             }
             stack.extend(n.children.iter());
         }
@@ -888,5 +1190,112 @@ mod tests {
             "expected no_permissions to contain {locked:?}, got {:?}",
             errors.no_permissions
         );
+    }
+
+    #[test]
+    fn test_walk_top_k_folding_matches_unbounded_aggregate() {
+        use crate::filter::{AggregateData, get_biggest};
+        use std::io::Write;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // Create 120 files (triggers the parallel wide-directory fold/reduce path)
+        // with duplicate sizes to exercise lexicographic tie-breaking.
+        for i in 0..120usize {
+            let mut f = std::fs::File::create(tmp.path().join(format!("file_{i:03}"))).unwrap();
+            let payload = vec![b'x'; (i % 17) * 512 + 100];
+            f.write_all(&payload).unwrap();
+        }
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        for i in 0..80usize {
+            let mut f = std::fs::File::create(sub.join(format!("s_{i:03}"))).unwrap();
+            let payload = vec![b'y'; (i % 7) * 256 + 50];
+            f.write_all(&payload).unwrap();
+        }
+
+        let mut full_walk = create_walker(true);
+        full_walk.has_any_filter = false;
+        full_walk.filter_modified_time = None;
+        full_walk.filter_accessed_time = None;
+        full_walk.filter_changed_time = None;
+
+        let mut folded_walk = create_walker(true);
+        folded_walk.has_any_filter = false;
+        folded_walk.filter_modified_time = None;
+        folded_walk.filter_accessed_time = None;
+        folded_walk.filter_changed_time = None;
+        folded_walk.max_file_children_per_dir = Some(10);
+
+        let mut roots1 = HashSet::new();
+        roots1.insert(tmp.path().to_path_buf());
+        let mut roots2 = HashSet::new();
+        roots2.insert(tmp.path().to_path_buf());
+
+        let full_nodes = walk_it(roots1, &full_walk);
+        let folded_nodes = walk_it(roots2, &folded_walk);
+
+        assert_eq!(full_nodes[0].size, folded_nodes[0].size);
+        assert!(count_nodes(&folded_nodes[0]) < count_nodes(&full_nodes[0]));
+
+        let make_agg = || AggregateData {
+            min_size: None,
+            only_dir: false,
+            only_file: false,
+            number_of_lines: 10,
+            depth: usize::MAX,
+            using_a_filter: false,
+            short_paths: true,
+        };
+        let full_tree = get_biggest(full_nodes, make_agg(), &None, HashSet::new());
+        let folded_tree = get_biggest(folded_nodes, make_agg(), &None, HashSet::new());
+        assert_eq!(full_tree, folded_tree);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_walk_top_k_folding_preserves_hardlink_dedup() {
+        use std::io::Write;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let d1 = tmp.path().join("d1");
+        let d2 = tmp.path().join("d2");
+        std::fs::create_dir(&d1).unwrap();
+        std::fs::create_dir(&d2).unwrap();
+
+        let orig = d1.join("shared.bin");
+        {
+            let mut f = std::fs::File::create(&orig).unwrap();
+            f.write_all(&vec![b'a'; 16 * 1024]).unwrap();
+        }
+        std::fs::hard_link(&orig, d2.join("shared_link.bin")).unwrap();
+
+        // Add smaller and larger regular files in both directories so folding
+        // is actively evicting regular files while keeping hardlinked entries.
+        for i in 0..20usize {
+            let mut f1 = std::fs::File::create(d1.join(format!("reg_{i:02}"))).unwrap();
+            f1.write_all(&vec![b'b'; (i + 1) * 4096]).unwrap();
+            let mut f2 = std::fs::File::create(d2.join(format!("reg_{i:02}"))).unwrap();
+            f2.write_all(&vec![b'c'; (i + 1) * 4096]).unwrap();
+        }
+
+        let make_walk = |limit: Option<usize>| {
+            let mut w = create_walker(false);
+            w.has_any_filter = false;
+            w.filter_modified_time = None;
+            w.filter_accessed_time = None;
+            w.filter_changed_time = None;
+            w.max_file_children_per_dir = limit;
+            w
+        };
+
+        let mut r1 = HashSet::new();
+        r1.insert(tmp.path().to_path_buf());
+        let mut r2 = HashSet::new();
+        r2.insert(tmp.path().to_path_buf());
+
+        let full_nodes = walk_it(r1, &make_walk(None));
+        let folded_nodes = walk_it(r2, &make_walk(Some(3)));
+
+        assert_eq!(full_nodes[0].size, folded_nodes[0].size);
     }
 }
