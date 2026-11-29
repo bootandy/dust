@@ -263,6 +263,18 @@ fn main() {
         || !filter_regexs.is_empty()
         || !invert_filter_regexs.is_empty();
 
+    let only_dir = config.get_only_dir(&options);
+    let max_file_children_per_dir = if summarize_file_types || number_of_lines == usize::MAX {
+        None
+    } else {
+        Some(number_of_lines)
+    };
+    let walk_max_depth = if summarize_file_types {
+        usize::MAX
+    } else {
+        depth
+    };
+
     let walk_data = WalkData {
         ignore_directories: ignored_full_path,
         filter_regex: &filter_regexs,
@@ -280,6 +292,9 @@ fn main() {
         errors: errors_for_rayon,
         has_any_filter,
         shared_blocks: shared_blocks.then(Default::default),
+        max_file_children_per_dir,
+        max_depth: walk_max_depth,
+        only_dir: !summarize_file_types && only_dir,
     };
 
     let threads_to_use = config.get_threads(&options);
