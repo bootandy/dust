@@ -30,6 +30,7 @@ use std::process;
 use std::sync::Arc;
 use std::sync::Mutex;
 use utils::canonicalize_absolute_path;
+use utils::ignored_directory_inode_devices;
 
 use self::display::draw_it;
 use config::get_config;
@@ -217,6 +218,9 @@ fn main() {
         .into_iter()
         .flat_map(|x| simplified_dirs.iter().map(move |d| d.join(&x)))
         .collect();
+    // Captured before the walk so a second mount of the same directory can be
+    // recognised without listing it. See `ignored_directory_inode_devices`.
+    let ignored_directory_inodes = ignored_directory_inode_devices(&ignored_full_path);
 
     let output_format = config.get_output_format(&options);
 
@@ -256,6 +260,7 @@ fn main() {
 
     let walk_data = WalkData {
         ignore_directories: ignored_full_path,
+        ignored_directory_inodes,
         filter_regex: &filter_regexs,
         invert_filter_regex: &invert_filter_regexs,
         allowed_filesystems,

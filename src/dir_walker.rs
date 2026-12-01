@@ -38,6 +38,10 @@ pub enum Operator {
 
 pub struct WalkData<'a> {
     pub ignore_directories: HashSet<PathBuf>,
+    // (inode, device) of directories named by --ignore-directory. A second
+    // path to the same directory does not match `ignore_directories`, but
+    // listing it would still read the ignored tree.
+    pub ignored_directory_inodes: HashSet<(u64, u64)>,
     pub filter_regex: &'a [Regex],
     pub invert_filter_regex: &'a [Regex],
     pub allowed_filesystems: HashSet<u64>,
@@ -344,6 +348,20 @@ fn walk_dir<'scope>(
     };
     let _ = pending.cached_metadata.set(tuple);
 
+    // Path comparison cannot see a second mount of an ignored directory
+    // (macOS firmlink, bind mount). The inode can, and it is already in
+    // `tuple`, so skip `read_dir` before any child — including a protected
+    // folder such as Desktop — is opened.
+    if is_dir_path && is_ignored_directory_inode(tuple.as_ref(), walk_data) {
+        if is_walk_root(&pending) {
+            // `dust -X <root> <root>` still prints the root, with no children.
+            finalize_chain(pending, walk_data);
+        } else {
+            omit_ignored_dir(pending, walk_data);
+        }
+        return;
+    }
+
     if is_dir_path {
         // EINTR is the only retryable error. Looping iteratively (rather than
         // recursing on retry, like the old code) keeps stack depth O(1).
@@ -612,6 +630,42 @@ fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
     }
 }
 
+fn is_ignored_directory_inode(tuple: Option<&MetadataTuple>, walk_data: &WalkData) -> bool {
+    if walk_data.ignored_directory_inodes.is_empty() {
+        return false;
+    }
+    tuple
+        .and_then(|meta| meta.1)
+        .is_some_and(|id| walk_data.ignored_directory_inodes.contains(&id))
+}
+
+// The scan root's parent is the synthetic outer node created in `walk_it`.
+fn is_walk_root(pending: &PendingDir) -> bool {
+    pending
+        .parent
+        .as_ref()
+        .is_some_and(|parent| parent.parent.is_none())
+}
+
+// Finish `pending` without emitting a Node, then let ancestors finalize.
+// Used when an ignored directory was reached through a different path, so it
+// must not appear in the tree and must not be listed.
+fn omit_ignored_dir(pending: Arc<PendingDir>, walk_data: &WalkData) {
+    let parent = {
+        let _children = pending.children.lock().unwrap();
+        // This directory has not spawned children, so its sentinel is the
+        // only count. Reaching zero here means we are its last completer.
+        if pending.pending.fetch_sub(1, AtomicOrdering::Relaxed) != 1 {
+            return;
+        }
+        let Some(parent) = pending.parent.clone() else {
+            return;
+        };
+        parent
+    };
+    finalize_chain(parent, walk_data);
+}
+
 fn is_retryable(failed: &Error) -> bool {
     failed.kind() == std::io::ErrorKind::Interrupted
 }
@@ -666,6 +720,7 @@ mod tests {
         let indicator = PIndicator::build_me();
         WalkData {
             ignore_directories: HashSet::new(),
+            ignored_directory_inodes: HashSet::new(),
             filter_regex: &[],
             invert_filter_regex: &[],
             allowed_filesystems: HashSet::new(),
@@ -887,6 +942,45 @@ mod tests {
                 .contains(&locked.to_string_lossy().into_owned()),
             "expected no_permissions to contain {locked:?}, got {:?}",
             errors.no_permissions
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_walk_omits_directory_with_ignored_inode() {
+        // Path ignore is empty. The only signal is the directory inode, which
+        // is how a bind-mount / firmlink alias is recognised.
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = tmp.path().join("secret");
+        std::fs::create_dir(&secret).unwrap();
+        std::fs::write(secret.join("hidden.txt"), b"nope").unwrap();
+        std::fs::write(tmp.path().join("visible.txt"), b"yes").unwrap();
+
+        let metadata = std::fs::symlink_metadata(&secret).unwrap();
+        let mut walkdata = create_walker(true);
+        walkdata
+            .ignored_directory_inodes
+            .insert((metadata.ino(), metadata.dev()));
+
+        let mut roots = HashSet::new();
+        roots.insert(tmp.path().to_path_buf());
+        let result = walk_it(roots, &walkdata);
+
+        assert_eq!(result.len(), 1);
+        let child_names: Vec<_> = result[0]
+            .children
+            .iter()
+            .map(|child| child.name.file_name().unwrap().to_os_string())
+            .collect();
+        assert!(
+            child_names.iter().all(|name| name != "secret"),
+            "ignored directory was listed: {child_names:?}"
+        );
+        assert!(
+            child_names.iter().any(|name| name == "visible.txt"),
+            "expected visible.txt, got {child_names:?}"
         );
     }
 }
