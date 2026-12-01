@@ -86,6 +86,34 @@ pub fn canonicalize_absolute_path(path: PathBuf) -> PathBuf {
     }
 }
 
+/// `(inode, device)` of each real directory in `paths`.
+///
+/// Symlinks are not followed: ignoring a symlink should not, by itself, hide
+/// the target under its other name. A firmlink or bind mount is a directory,
+/// so both paths share one inode and the walker can refuse to open the second
+/// one. That is what keeps `dust -X /Users /` from descending into
+/// `/System/Volumes/Data/Users/.../Desktop`.
+pub fn ignored_directory_inode_devices(paths: &HashSet<PathBuf>) -> HashSet<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        paths
+            .iter()
+            .filter_map(|path| {
+                let metadata = std::fs::symlink_metadata(path).ok()?;
+                metadata
+                    .is_dir()
+                    .then_some((metadata.ino(), metadata.dev()))
+            })
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = paths;
+        HashSet::new()
+    }
+}
+
 pub fn is_filtered_out_due_to_regex(filter_regex: &[Regex], dir: &Path) -> bool {
     if filter_regex.is_empty() {
         false

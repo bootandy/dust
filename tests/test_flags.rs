@@ -497,3 +497,84 @@ pub fn test_handle_duplicate_names_only_dir() {
     assert!(output.contains("andy"), "{output}");
     assert!(output.contains("dave"), "{output}");
 }
+
+// macOS firmlinks (and Linux bind mounts) expose one directory at two paths.
+// `--ignore-directory /Users` must not walk that directory again via
+// `/System/Volumes/Data/Users`, which is what prompts for Desktop access.
+//
+// Upstream Linux CI runs this through `cross test` in Docker, where
+// unprivileged user namespaces are often blocked. That is an environment
+// limit, not a product failure: skip it. A real miss (the alias was walked)
+// still fails. The always-on check is
+// `dir_walker::tests::test_walk_omits_directory_with_ignored_inode`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_ignore_directory_skips_same_inode_alias() {
+    let dust = assert_cmd::cargo::cargo_bin("dust");
+    // No `set -e`: a mount failure must be visible here, and cleanup must
+    // not turn a finished scan into a failed process.
+    let script = format!(
+        r#"root=$(mktemp -d)
+cleanup() {{
+  umount "$root/tree/Users" 2>/dev/null || true
+  umount "$root/tree/System/Volumes/Data" 2>/dev/null || true
+  rm -rf "$root" || true
+}}
+trap cleanup EXIT
+mkdir -p "$root/data/Users/alice/Desktop" "$root/tree/System/Volumes/Data" "$root/tree/Users" "$root/tree/other" || exit 1
+printf 'x\n' > "$root/data/Users/alice/Desktop/secret.txt" || exit 1
+printf 'y\n' > "$root/tree/other/ok.txt" || exit 1
+mount --bind "$root/data" "$root/tree/System/Volumes/Data" || exit 1
+mount --bind "$root/data/Users" "$root/tree/Users" || exit 1
+"{dust}" -P -j -X "$root/tree/Users" "$root/tree"
+"#,
+        dust = dust.display()
+    );
+
+    let output = match std::process::Command::new("unshare")
+        .args([
+            "--user",
+            "--map-root-user",
+            "--mount",
+            "bash",
+            "-c",
+            &script,
+        ])
+        .output()
+    {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping: unshare is not available ({err})");
+            return;
+        }
+        Err(err) => panic!("failed to spawn unshare: {err}"),
+        Ok(output) => output,
+    };
+    let stdout = str::from_utf8(&output.stdout).unwrap();
+    let stderr = str::from_utf8(&output.stderr).unwrap();
+    // Dust JSON starts with '{'. Setup never prints that. A permission
+    // failure from unshare or mount (AppArmor / restricted userns) happens
+    // before dust runs, so there is nothing to assert.
+    let dust_ran = stdout.trim_start().starts_with('{');
+    if !output.status.success() && !dust_ran && namespace_setup_denied(stderr) {
+        eprintln!("skipping: unshare/mount not permitted: {stderr}");
+        return;
+    }
+    assert!(
+        output.status.success(),
+        "unshare/dust failed: {stderr}\n{stdout}"
+    );
+    assert!(
+        stdout.contains("ok.txt"),
+        "expected the rest of the tree, got {stdout}"
+    );
+    assert!(
+        !stdout.contains("alice") && !stdout.contains("Desktop") && !stdout.contains("secret.txt"),
+        "ignored directory was walked through its other path: {stdout}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn namespace_setup_denied(stderr: &str) -> bool {
+    let err = stderr.to_ascii_lowercase();
+    err.contains("operation not permitted") || err.contains("permission denied")
+}
