@@ -55,6 +55,10 @@ curl -sSfL https://raw.githubusercontent.com/bootandy/dust/refs/heads/master/ins
 
 - `sudo dnf install du-dust`
 
+#### Zypper (openSUSE)
+
+- `sudo zypper install dust`
+
 #### [Snap](https://ubuntu.com/core/services/guide/snaps-intro) Ubuntu and [supported systems](https://snapcraft.io/docs/installing-snapd)
 
 - `snap install dust`
