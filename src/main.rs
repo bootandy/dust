@@ -189,6 +189,9 @@ fn main() {
                 process::exit(1);
             })
             .lines()
+            // A blank line would compile to an empty regex, which matches
+            // every path and so hides everything.
+            .filter(|line| !line.trim().is_empty())
             .map(String::from)
             .collect::<Vec<String>>(),
         None => vec![],
