@@ -324,6 +324,21 @@ pub fn test_show_files_only() {
 }
 
 #[test]
+pub fn test_show_files_only_skips_empty_dirs() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    std::fs::write(temp_dir.path().join("a_file"), b"hello").unwrap();
+    std::fs::create_dir(temp_dir.path().join("empty_dir")).unwrap();
+
+    let output = build_command(vec![
+        "-c".as_ref(),
+        "-F".as_ref(),
+        temp_dir.path().as_os_str(),
+    ]);
+    assert!(output.contains("a_file"), "{output}");
+    assert!(!output.contains("empty_dir"), "{output}");
+}
+
+#[test]
 pub fn test_output_skip_total() {
     let output = build_command(vec![
         "--skip-total",
