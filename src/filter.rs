@@ -77,8 +77,10 @@ pub fn fill_remaining_lines<'a>(
         match line {
             Some(line) => {
                 // If we are not doing only_file OR if we are doing
-                // only_file and it has no children (ie is a file not a dir)
-                if !display_data.only_file || line.children.is_empty() {
+                // only_file and it is a file (a directory can have no children
+                // too, e.g. an empty one, so check the path itself)
+                if !display_data.only_file || (line.children.is_empty() && !is_real_dir(&line.name))
+                {
                     allowed_nodes.insert(line.name.as_path(), line);
                 }
                 if !keep_collapsed.contains(&line.name) {
@@ -94,6 +96,11 @@ pub fn fill_remaining_lines<'a>(
     } else {
         recursive_rebuilder(&allowed_nodes, root)
     }
+}
+
+// Does not follow symlinks: without -L a symlink is not walked, so it is a leaf
+fn is_real_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
 fn add_children<'a>(
