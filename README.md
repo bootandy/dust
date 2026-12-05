@@ -154,7 +154,10 @@ $ cat ~/.config/dust/config.toml
 reverse=true
 limit-filesystem=true
 ```
-Keys use the long flag name in kebab-case. See [config/config.toml](config/config.toml) for a fuller sample.
+Most keys use the long flag name in kebab-case. The exceptions are
+`display-full-paths` (`--full-paths`), `display-apparent-size`
+(`--apparent-size`), `no-bars` (`--no-percent-bars`) and `disable-progress`
+(`--no-progress`). See [config/config.toml](config/config.toml) for a fuller sample.
 
 ## Alternatives
 
