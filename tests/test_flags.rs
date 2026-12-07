@@ -497,3 +497,39 @@ pub fn test_handle_duplicate_names_only_dir() {
     assert!(output.contains("andy"), "{output}");
     assert!(output.contains("dave"), "{output}");
 }
+
+#[cfg(target_family = "windows")]
+#[test]
+pub fn test_sparse_file_size_on_windows() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sparse.bin");
+    std::fs::File::create(&file).unwrap();
+    // A 100 MiB sparse file with nothing written has no clusters allocated
+    let status = Command::new("fsutil")
+        .args(["sparse", "setflag"])
+        .arg(&file)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+    let status = Command::new("fsutil")
+        .args(["file", "seteof"])
+        .arg(&file)
+        .arg("104857600")
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+
+    let size_shown = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push(dir.path().to_str().unwrap());
+        let output = build_command(args);
+        let line = output.lines().find(|l| l.contains("sparse.bin")).unwrap();
+        line.split_whitespace().next().unwrap().to_owned()
+    };
+    assert_eq!(size_shown(&["-c", "-o", "b"]), "0B");
+    assert_eq!(size_shown(&["-c", "-o", "b", "-s"]), "104857600B");
+}

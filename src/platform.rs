@@ -173,7 +173,7 @@ pub fn get_metadata<P: AsRef<Path>>(
         let h = handle_from_path_limited(path).ok()?;
         let info = information(&h).ok()?;
 
-        if use_apparent_size {
+        if !use_apparent_size {
             use filesize::PathExt;
             Some((
                 path.size_on_disk().ok()?,
@@ -244,7 +244,7 @@ pub fn tuple_from_metadata(
     if ((attr_filtered & FILE_ATTRIBUTE_ARCHIVE) != 0
         || (attr_filtered & FILE_ATTRIBUTE_DIRECTORY) != 0
         || md.file_attributes() == FILE_ATTRIBUTE_NORMAL)
-        && !((attr_filtered & IS_PROBABLY_ONEDRIVE != 0) && use_apparent_size)
+        && !((attr_filtered & IS_PROBABLY_ONEDRIVE != 0) && !use_apparent_size)
     {
         Some((
             md.len(),
