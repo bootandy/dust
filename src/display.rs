@@ -26,6 +26,7 @@ pub struct InitialDisplayData {
     pub short_paths: bool,
     pub is_reversed: bool,
     pub colors_on: bool,
+    pub hyperlinks: bool,
     pub dim: bool,
     pub by_filecount: bool,
     pub by_filetime: Option<FileTime>,
@@ -431,6 +432,11 @@ fn get_pretty_name(
     name_and_padding: String,
     display_data: &DisplayData,
 ) -> String {
+    let name_and_padding = if display_data.initial.hyperlinks {
+        hyperlink(&node.name, name_and_padding)
+    } else {
+        name_and_padding
+    };
     if display_data.initial.colors_on {
         let meta_result = fs::metadata(&node.name);
         let directory_color = display_data
@@ -444,6 +450,38 @@ fn get_pretty_name(
     } else {
         name_and_padding
     }
+}
+
+// Wraps the name, not its padding, in an OSC 8 link to the path. Rows that
+// are not paths on disk, such as (total), are left as they are.
+fn hyperlink(path: &Path, name_and_padding: String) -> String {
+    if fs::symlink_metadata(path).is_err() {
+        return name_and_padding;
+    }
+    let name = name_and_padding.trim_end_matches(' ');
+    let padding = &name_and_padding[name.len()..];
+    let url = file_url(path);
+    format!("\x1B]8;;{url}\x1B\\{name}\x1B]8;;\x1B\\{padding}")
+}
+
+// A file:// URL with every byte outside the unreserved set percent-encoded.
+fn file_url(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut url = String::from("file://");
+    if cfg!(windows) {
+        // file:///C:/dir
+        url.push('/');
+    }
+    for &byte in abs.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'\\' if cfg!(windows) => url.push('/'),
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                url.push(byte as char)
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
 }
 
 pub fn get_units(output_str: &str) -> &'static [&'static str; 5] {
@@ -526,6 +564,7 @@ mod tests {
             short_paths: true,
             is_reversed: false,
             colors_on: false,
+            hyperlinks: false,
             dim: false,
             by_filecount: false,
             by_filetime: None,
