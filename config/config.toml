@@ -32,5 +32,5 @@ output-format="si"
 
 number-of-lines=5   
 
-# To keep the .git directory collapsed
+# To keep every .git directory collapsed (a path like "foo/bar" keeps only that one)
 collapse=[".git"]

@@ -49,7 +49,7 @@ set edit:completion:arg-completer[dust] = {|@words|
             cand --ctime 'just like -mtime, but based on file change time'
             cand --files0-from 'Read NUL-terminated paths from FILE (use `-` for stdin)'
             cand --files-from 'Read newline-terminated paths from FILE (use `-` for stdin)'
-            cand --collapse 'Keep these directories collapsed. A bare name (.git) matches every folder with that name; a path (foo/bar) is relative to each target'
+            cand --collapse 'Keep these directories collapsed'
             cand -m 'Directory ''size'' is max filetime of child files instead of disk size. while a/c/m for last accessed/changed/modified time'
             cand --filetime 'Directory ''size'' is max filetime of child files instead of disk size. while a/c/m for last accessed/changed/modified time'
             cand -p 'Subdirectories will not have their path shortened'
