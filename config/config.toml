@@ -15,6 +15,9 @@ display-apparent-size=true
 # No colors will be printed
 no-colors=true
 
+# Make names clickable links: auto (only on a terminal, the default), always or never
+hyperlinks="auto"
+
 # No percent bars or percentages will be displayed
 no-bars=true
 

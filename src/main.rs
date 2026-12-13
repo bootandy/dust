@@ -10,7 +10,7 @@ mod platform;
 mod progress;
 mod utils;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, When};
 use crate::config::Config;
 use crate::display_node::DisplayNode;
 use crate::progress::RuntimeErrors;
@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs::{read, read_to_string};
 use std::io;
+use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
 use std::panic;
@@ -46,6 +47,14 @@ use utils::simplify_dir_names;
 
 static DEFAULT_NUMBER_OF_LINES: usize = 30;
 static DEFAULT_TERMINAL_WIDTH: usize = 80;
+
+fn should_link(when: When) -> bool {
+    match when {
+        When::Always => true,
+        When::Never => false,
+        When::Auto => io::stdout().is_terminal(),
+    }
+}
 
 fn should_init_color(no_color: bool, force_color: bool) -> bool {
     if force_color {
@@ -354,6 +363,8 @@ fn print_output(
             short_paths: !config.get_full_paths(&options),
             is_reversed: !config.get_reverse(&options),
             colors_on: is_colors,
+            // -t shows file types, which are not paths
+            hyperlinks: !options.file_types && should_link(config.get_hyperlinks(&options)),
             dim: config.get_dim(&options),
             by_filecount,
             by_filetime: config.get_filetime(&options),
