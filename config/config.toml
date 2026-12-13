@@ -32,5 +32,6 @@ output-format="si"
 
 number-of-lines=5   
 
-# To keep every .git directory collapsed (a path like "foo/bar" keeps only that one)
-collapse=[".git"]
+# To keep every .git, target and node_modules directory collapsed
+# (a path like "foo/bar" keeps only that one)
+collapse=[".git", "target", "node_modules"]
