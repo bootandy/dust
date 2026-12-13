@@ -24,7 +24,7 @@ complete -c dust -s A -l atime -d 'just like -mtime, but based on file access ti
 complete -c dust -s y -l ctime -d 'just like -mtime, but based on file change time' -r
 complete -c dust -l files0-from -d 'Read NUL-terminated paths from FILE (use `-` for stdin)' -r -F
 complete -c dust -l files-from -d 'Read newline-terminated paths from FILE (use `-` for stdin)' -r -F
-complete -c dust -l collapse -d 'Keep these directories collapsed' -r -F
+complete -c dust -l collapse -d 'Keep these directories collapsed. A bare name (.git) matches every folder with that name; a path (foo/bar) is relative to each target' -r -F
 complete -c dust -s m -l filetime -d 'Directory \'size\' is max filetime of child files instead of disk size. while a/c/m for last accessed/changed/modified time' -r -f -a "a\t'last accessed time'
 c\t'last changed time'
 m\t'last modified time'"

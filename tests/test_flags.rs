@@ -470,6 +470,20 @@ pub fn test_collapse_by_name_matches_nested_dirs() {
 }
 
 #[test]
+pub fn test_collapse_by_name_still_opens_the_target() {
+    // dust .git --collapse .git should show what is inside .git: a target's
+    // own children are always shown.
+    let output = build_command(vec![
+        "--terminal-width",
+        "1000",
+        "--collapse",
+        "many",
+        "tests/test_dir/many",
+    ]);
+    assert!(output.contains("hello_file"));
+}
+
+#[test]
 pub fn test_collapse_by_path_is_relative_to_target() {
     // An entry with a separator names one folder, relative to the target.
     let dir = nested_many_dir();

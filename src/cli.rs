@@ -183,7 +183,8 @@ pub struct Cli {
     #[arg(long, value_hint(ValueHint::AnyPath), conflicts_with("files0_from"))]
     pub files_from: Option<String>,
 
-    /// Keep these directories collapsed
+    /// Keep these directories collapsed. A bare name (.git) matches every
+    /// folder with that name; a path (foo/bar) is relative to each target.
     #[arg(long, value_hint(ValueHint::AnyPath))]
     pub collapse: Option<Vec<String>>,
 
