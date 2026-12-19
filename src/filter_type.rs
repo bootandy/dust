@@ -15,8 +15,9 @@ pub fn get_all_file_types(
     top_level_nodes: &[Node],
     n: usize,
     by_filetime: &Option<FileTime>,
+    min_size: Option<usize>,
 ) -> DisplayNode {
-    let ext_nodes = {
+    let mut ext_nodes = {
         let mut extension_cumulative_sizes = HashMap::new();
         build_by_all_file_types(
             top_level_nodes,
@@ -33,6 +34,17 @@ pub fn get_all_file_types(
 
         extension_cumulative_sizes
     };
+
+    // The total covers every file type, including the ones hidden by min_size
+    let actual_size: u64 = if by_filetime.is_some() {
+        ext_nodes.iter().map(|node| node.size).max().unwrap_or(0)
+    } else {
+        ext_nodes.iter().map(|node| node.size).sum()
+    };
+
+    if let Some(ms) = min_size {
+        ext_nodes.retain(|node| node.size > ms as u64);
+    }
 
     let mut ext_nodes_iter = ext_nodes.iter();
 
@@ -67,12 +79,6 @@ pub fn get_all_file_types(
         // the nodes above it: re-sort so the tree stays in size order.
         displayed.sort_by(|lhs, rhs| lhs.cmp(rhs).reverse());
     }
-
-    let actual_size: u64 = if by_filetime.is_some() {
-        displayed.iter().map(|node| node.size).max().unwrap_or(0)
-    } else {
-        displayed.iter().map(|node| node.size).sum()
-    };
 
     DisplayNode {
         name: PathBuf::from("(total)"),
@@ -127,7 +133,7 @@ mod tests {
         ];
 
         // 2 lines: '.toml' then '(others)', which sums to 60 and so must sort first
-        let tree = get_all_file_types(&nodes, 2, &None);
+        let tree = get_all_file_types(&nodes, 2, &None, None);
 
         assert_eq!(tree.size, 100);
         let displayed: Vec<_> = tree
@@ -139,5 +145,28 @@ mod tests {
             displayed,
             vec![("(others)".to_string(), 60), (".toml".to_string(), 40)]
         );
+    }
+
+    #[test]
+    fn test_min_size_drops_small_file_types() {
+        let nodes = vec![
+            file_node("Cargo.toml", 40),
+            file_node("README.md", 30),
+            file_node("build.rs", 20),
+            file_node("Cargo.lock", 10),
+        ];
+
+        let tree = get_all_file_types(&nodes, 10, &None, Some(20));
+
+        let displayed: Vec<_> = tree
+            .children
+            .iter()
+            .map(|c| (c.name.to_string_lossy().to_string(), c.size))
+            .collect();
+        assert_eq!(
+            displayed,
+            vec![(".toml".to_string(), 40), (".md".to_string(), 30)]
+        );
+        assert_eq!(tree.size, 100);
     }
 }

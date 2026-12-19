@@ -285,7 +285,12 @@ fn main() {
         let top_level_nodes = walk_it(simplified_dirs, &walk_data);
 
         let tree = match summarize_file_types {
-            true => get_all_file_types(&top_level_nodes, number_of_lines, walk_data.by_filetime),
+            true => get_all_file_types(
+                &top_level_nodes,
+                number_of_lines,
+                walk_data.by_filetime,
+                config.get_min_size(&options),
+            ),
             false => {
                 let agg_data = AggregateData {
                     min_size: config.get_min_size(&options),

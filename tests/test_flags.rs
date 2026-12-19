@@ -315,6 +315,24 @@ pub fn test_show_files_by_type() {
 }
 
 #[test]
+pub fn test_show_files_by_type_with_min_size() {
+    let dir = tempfile::Builder::new().tempdir().unwrap();
+    std::fs::write(dir.path().join("a.small"), vec![0; 10]).unwrap();
+    std::fs::write(dir.path().join("b.big"), vec![0; 10_000]).unwrap();
+
+    let output = build_command(vec![
+        "-c",
+        "-s",
+        "-t",
+        "-z",
+        "1000",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert!(output.contains(" .big"), "{output}");
+    assert!(!output.contains(" .small"), "{output}");
+}
+
+#[test]
 #[cfg(target_family = "unix")]
 pub fn test_show_files_only() {
     let output = build_command(vec!["-c", "-F", "tests/test_dir"]);
