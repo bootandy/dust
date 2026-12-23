@@ -27,10 +27,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install wget for Windows (required by typos-action)
-        if: matrix.os == 'windows-latest'
-        run: choco install wget --no-progress
       - name: typos-action
+        if: matrix.os == 'ubuntu-latest'
         uses: crate-ci/typos@v1.28.4
       - name: fmt
         run: cargo fmt --all -- --check
