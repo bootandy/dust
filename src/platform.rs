@@ -33,6 +33,32 @@ pub fn get_metadata<P: AsRef<Path>>(
     }
 }
 
+/// Fetch metadata for a `DirEntry` directly via `DirEntry::metadata` (using
+/// `fstatat` on Unix without needing an allocated `PathBuf`) unless we must
+/// follow a symlink. Returns the parsed tuple plus whether the entry may have
+/// hard links (`nlink > 1`).
+#[cfg(target_family = "unix")]
+pub fn get_entry_metadata(
+    entry: &fs::DirEntry,
+    path: Option<&Path>,
+    use_apparent_size: bool,
+    follow_links: bool,
+    is_symlink: bool,
+) -> Option<(MetadataTuple, bool)> {
+    use std::os::unix::fs::MetadataExt;
+    let md = if follow_links && is_symlink {
+        match path {
+            Some(p) => p.metadata(),
+            None => entry.path().metadata(),
+        }
+    } else {
+        entry.metadata()
+    }
+    .ok()?;
+    let tuple = tuple_from_metadata(&md, use_apparent_size)?;
+    Some((tuple, md.nlink() > 1))
+}
+
 /// Extract the data tuple from an already-fetched `Metadata`, no syscall.
 #[cfg(target_family = "unix")]
 pub fn tuple_from_metadata(
@@ -208,6 +234,39 @@ pub fn get_metadata<P: AsRef<Path>>(
             .or_else(|| get_metadata_expensive(path, use_apparent_size)),
         _ => get_metadata_expensive(path, use_apparent_size),
     }
+}
+
+/// Fetch metadata for a `DirEntry` directly via `DirEntry::metadata` (reusing
+/// `FindNextFileW` data on Windows without an extra stat or `PathBuf`
+/// allocation) unless we must follow a symlink or fall back to the handle path.
+#[cfg(target_family = "windows")]
+pub fn get_entry_metadata(
+    entry: &fs::DirEntry,
+    path: Option<&Path>,
+    use_apparent_size: bool,
+    follow_links: bool,
+    is_symlink: bool,
+) -> Option<(MetadataTuple, bool)> {
+    let md = if follow_links && is_symlink {
+        match path {
+            Some(p) => p.metadata(),
+            None => entry.path().metadata(),
+        }
+    } else {
+        entry.metadata()
+    };
+    let tuple = match md {
+        Ok(ref m) => tuple_from_metadata(m, use_apparent_size).or_else(|| match path {
+            Some(p) => get_metadata(p, use_apparent_size, follow_links && is_symlink),
+            None => get_metadata(entry.path(), use_apparent_size, follow_links && is_symlink),
+        }),
+        Err(_) => match path {
+            Some(p) => get_metadata(p, use_apparent_size, follow_links && is_symlink),
+            None => get_metadata(entry.path(), use_apparent_size, follow_links && is_symlink),
+        },
+    }?;
+    let multiple_links = tuple.1.is_some();
+    Some((tuple, multiple_links))
 }
 
 /// Extract the data tuple from an already-fetched `Metadata` on Windows.

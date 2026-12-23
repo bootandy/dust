@@ -2,8 +2,7 @@ use stfu8::encode_u8;
 
 use crate::display::get_printable_name;
 use crate::display_node::DisplayNode;
-use crate::node::FileTime;
-use crate::node::Node;
+use crate::node::{FileTime, Node, NodeKind};
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -56,11 +55,12 @@ pub fn get_biggest(
 
 fn total_node_builder(size: u64, children: Vec<Node>) -> Node {
     Node {
-        name: PathBuf::from("(total)"),
+        name: PathBuf::from("(total)").into_boxed_path(),
         size,
         children,
         inode_device: None,
         depth: 0,
+        kind: NodeKind::Dir,
     }
 }
 
@@ -79,9 +79,9 @@ pub fn fill_remaining_lines<'a>(
                 // If we are not doing only_file OR if we are doing
                 // only_file and it has no children (ie is a file not a dir)
                 if !display_data.only_file || line.children.is_empty() {
-                    allowed_nodes.insert(line.name.as_path(), line);
+                    allowed_nodes.insert(&*line.name, line);
                 }
-                if !keep_collapsed.contains(&line.name) {
+                if !keep_collapsed.contains(&*line.name) {
                     heap = add_children(&display_data, line, heap);
                 }
             }
@@ -101,7 +101,7 @@ fn add_children<'a>(
     file_or_folder: &'a Node,
     heap: BinaryHeap<&'a Node>,
 ) -> BinaryHeap<&'a Node> {
-    if display_data.depth > file_or_folder.depth {
+    if display_data.depth > file_or_folder.depth as usize {
         always_add_children(display_data, file_or_folder, heap)
     } else {
         heap
@@ -119,12 +119,12 @@ fn always_add_children<'a>(
             .iter()
             .filter(|c| match display_data.min_size {
                 Some(ms) => c.size > ms as u64,
-                None => !display_data.using_a_filter || c.name.is_file() || c.size > 0,
+                None => !display_data.using_a_filter || c.is_file() || c.size > 0,
             })
             .filter(|c| {
                 // Top level nodes may have been renamed by
                 // handle_duplicate_top_level_names, so their name is not a real path
-                !display_data.only_dir || c.depth == 0 || c.name.is_dir()
+                !display_data.only_dir || c.depth == 0 || c.is_dir()
             }),
     );
     heap
@@ -135,7 +135,7 @@ fn recursive_rebuilder(allowed_nodes: &HashMap<&Path, &Node>, current: &Node) ->
     let new_children: Vec<_> = current
         .children
         .iter()
-        .filter(|c| allowed_nodes.contains_key(c.name.as_path()))
+        .filter(|c| allowed_nodes.contains_key(&*c.name))
         .map(|c| recursive_rebuilder(allowed_nodes, c))
         .collect();
 
@@ -147,7 +147,7 @@ fn flat_rebuilder(allowed_nodes: HashMap<&Path, &Node>, current: &Node) -> Displ
     let new_children: Vec<DisplayNode> = allowed_nodes
         .into_values()
         .map(|v| DisplayNode {
-            name: v.name.clone(),
+            name: v.name.to_path_buf(),
             size: v.size,
             children: vec![],
         })
@@ -158,7 +158,7 @@ fn flat_rebuilder(allowed_nodes: HashMap<&Path, &Node>, current: &Node) -> Displ
 fn build_display_node(mut new_children: Vec<DisplayNode>, current: &Node) -> DisplayNode {
     new_children.sort_by(|lhs, rhs| lhs.cmp(rhs).reverse());
     DisplayNode {
-        name: current.name.clone(),
+        name: current.name.to_path_buf(),
         size: current.size,
         children: new_children,
     }
@@ -198,11 +198,13 @@ fn handle_duplicate_top_level_names(top_level_nodes: Vec<Node>, short_paths: boo
                         let parent = encode_u8(data.as_encoded_bytes());
                         let current_node = node.name.display();
                         let n = Node {
-                            name: PathBuf::from(format!("{current_node}({parent})")),
+                            name: PathBuf::from(format!("{current_node}({parent})"))
+                                .into_boxed_path(),
                             size: node.size,
                             children: node.children.clone(),
                             inode_device: node.inode_device,
                             depth: node.depth,
+                            kind: node.kind,
                         };
                         newer.push(n)
                     }
