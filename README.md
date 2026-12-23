@@ -143,6 +143,7 @@ Usage: dust --files0-from=FILE (Read NUL-terminated file paths from FILE; if FIL
 Usage: dust --files-from=FILE (Read newline-terminated file paths from FILE; if FILE is '-', read from stdin)
 Usage: dust --collapse=node-modules will keep the node-modules folder collapsed in display instead of recursively opening it
 Usage: dust --dim Displays dimmer bars
+Usage: dust --hyperlinks=always/auto/never (Make names clickable links to their files and folders; auto, the default, does this only when printing to a terminal)
 
 ```
 

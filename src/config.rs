@@ -7,9 +7,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, When};
 use crate::dir_walker::Operator;
 use crate::display::get_number_format;
+use clap::ValueEnum;
 
 pub static DAY_SECONDS: i64 = 24 * 60 * 60;
 
@@ -21,6 +22,7 @@ pub struct Config {
     pub reverse: Option<bool>,
     pub no_colors: Option<bool>,
     pub force_colors: Option<bool>,
+    pub hyperlinks: Option<String>,
     pub dim: Option<bool>,
     pub no_bars: Option<bool>,
     pub skip_total: Option<bool>,
@@ -66,6 +68,15 @@ impl Config {
     }
     pub fn get_force_colors(&self, options: &Cli) -> bool {
         Some(true) == self.force_colors || options.force_colors
+    }
+    pub fn get_hyperlinks(&self, options: &Cli) -> When {
+        options
+            .hyperlinks
+            .or_else(|| {
+                let value = self.hyperlinks.as_deref()?;
+                When::from_str(value, true).ok()
+            })
+            .unwrap_or(When::Auto)
     }
     pub fn get_disable_progress(&self, options: &Cli) -> bool {
         Some(true) == self.disable_progress || options.no_progress

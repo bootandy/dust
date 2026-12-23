@@ -64,6 +64,10 @@ pub struct Cli {
     #[arg(short('C'), long)]
     pub force_colors: bool,
 
+    /// Make names clickable links to their files and folders
+    #[arg(long, value_enum, value_name("WHEN"), num_args(0..=1), require_equals(true), default_missing_value("always"))]
+    pub hyperlinks: Option<When>,
+
     /// Dim the percent bars (grey) to reduce brightness on dark terminals
     #[arg(long)]
     pub dim: bool,
@@ -261,4 +265,12 @@ pub enum FileTime {
     /// last modified time
     #[value(name = "m", alias("modified"))]
     Modified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum When {
+    /// only when printing to a terminal
+    Auto,
+    Always,
+    Never,
 }
