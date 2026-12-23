@@ -441,6 +441,64 @@ pub fn test_collapse() {
     assert!(!output.contains("hello_file"));
 }
 
+// A tree of tmp/outer/many/{hello_file,a_file}, for collapse tests where the
+// folder to collapse is not directly inside the target directory.
+fn nested_many_dir() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().tempdir().unwrap();
+    let many = dir.path().join("outer").join("many");
+    std::fs::create_dir_all(&many).unwrap();
+    std::fs::write(many.join("hello_file"), b"hello").unwrap();
+    std::fs::write(many.join("a_file"), b"a").unwrap();
+    dir
+}
+
+#[test]
+pub fn test_collapse_by_name_matches_nested_dirs() {
+    // A collapse entry that is a bare name, like .git, collapses every folder
+    // with that name, however deep it is.
+    let dir = nested_many_dir();
+    let output = build_command(vec![
+        // Wide enough that long temp paths are not cut short
+        "--terminal-width".as_ref(),
+        "1000".as_ref(),
+        "--collapse".as_ref(),
+        "many".as_ref(),
+        dir.path().as_os_str(),
+    ]);
+    assert!(output.contains("many"));
+    assert!(!output.contains("hello_file"));
+}
+
+#[test]
+pub fn test_collapse_by_name_still_opens_the_target() {
+    // dust .git --collapse .git should show what is inside .git: a target's
+    // own children are always shown.
+    let output = build_command(vec![
+        "--terminal-width",
+        "1000",
+        "--collapse",
+        "many",
+        "tests/test_dir/many",
+    ]);
+    assert!(output.contains("hello_file"));
+}
+
+#[test]
+pub fn test_collapse_by_path_is_relative_to_target() {
+    // An entry with a separator names one folder, relative to the target.
+    let dir = nested_many_dir();
+    let output = build_command(vec![
+        // Wide enough that long temp paths are not cut short
+        "--terminal-width".as_ref(),
+        "1000".as_ref(),
+        "--collapse".as_ref(),
+        "outer/many".as_ref(),
+        dir.path().as_os_str(),
+    ]);
+    assert!(output.contains("many"));
+    assert!(!output.contains("hello_file"));
+}
+
 // Unix only: on windows the metadata time is a FILETIME (100ns ticks since
 // 1601), not a unix epoch, so `-m` panics in get_pretty_file_modified_time.
 // That is pre-existing and unrelated to this fix.

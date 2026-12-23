@@ -35,6 +35,7 @@ use self::display::draw_it;
 use config::get_config;
 use dir_walker::walk_it;
 use display_node::OUTPUT_TYPE;
+use filter::Collapse;
 use filter::get_biggest;
 use filter_type::get_all_file_types;
 use regex::Regex;
@@ -227,18 +228,10 @@ fn main() {
         indicator.spawn(output_format.clone())
     }
 
-    let keep_collapsed: HashSet<PathBuf> = match config.get_collapse(&options) {
-        Some(ref collapse) => {
-            let mut combined_dirs = HashSet::new();
-            for collapse_dir in collapse {
-                for target_dir in target_dirs.iter() {
-                    combined_dirs.insert(PathBuf::from(target_dir).join(collapse_dir));
-                }
-            }
-            combined_dirs
-        }
-        None => HashSet::new(),
-    };
+    let keep_collapsed = Collapse::new(
+        &config.get_collapse(&options).unwrap_or_default(),
+        &target_dirs,
+    );
 
     let filter_modified_time = config.get_modified_time_operator(&options);
     let filter_accessed_time = config.get_accessed_time_operator(&options);

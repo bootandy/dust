@@ -7,8 +7,45 @@ use crate::node::Node;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+
+/// Folders to show without opening, from --collapse. An entry that is a bare
+/// name (`.git`) matches every folder with that name below a target; any other
+/// entry (`foo/bar`) is a path relative to each target.
+#[derive(Default)]
+pub struct Collapse {
+    names: HashSet<OsString>,
+    paths: HashSet<PathBuf>,
+}
+
+impl Collapse {
+    pub fn new<P: AsRef<Path>>(entries: &[String], target_dirs: &[P]) -> Self {
+        let mut collapse = Collapse::default();
+        for entry in entries {
+            let mut components = Path::new(entry).components();
+            match (components.next(), components.next()) {
+                (Some(Component::Normal(name)), None) => {
+                    collapse.names.insert(name.to_os_string());
+                }
+                _ => collapse
+                    .paths
+                    .extend(target_dirs.iter().map(|target| target.as_ref().join(entry))),
+            }
+        }
+        collapse
+    }
+
+    fn contains(&self, node: &Node) -> bool {
+        let by_name = node
+            .name
+            .file_name()
+            .is_some_and(|name| self.names.contains(name));
+        by_name || self.paths.contains(&node.name)
+    }
+}
 
 pub struct AggregateData {
     pub min_size: Option<usize>,
@@ -24,7 +61,7 @@ pub fn get_biggest(
     top_level_nodes: Vec<Node>,
     display_data: AggregateData,
     by_filetime: &Option<FileTime>,
-    keep_collapsed: HashSet<PathBuf>,
+    keep_collapsed: Collapse,
 ) -> DisplayNode {
     let mut heap = BinaryHeap::new();
     let number_top_level_nodes = top_level_nodes.len();
@@ -68,7 +105,7 @@ pub fn fill_remaining_lines<'a>(
     mut heap: BinaryHeap<&'a Node>,
     root: &'a Node,
     display_data: AggregateData,
-    keep_collapsed: HashSet<PathBuf>,
+    keep_collapsed: Collapse,
 ) -> DisplayNode {
     let mut allowed_nodes = HashMap::new();
 
@@ -81,7 +118,7 @@ pub fn fill_remaining_lines<'a>(
                 if !display_data.only_file || line.children.is_empty() {
                     allowed_nodes.insert(line.name.as_path(), line);
                 }
-                if !keep_collapsed.contains(&line.name) {
+                if !keep_collapsed.contains(line) {
                     heap = add_children(&display_data, line, heap);
                 }
             }
