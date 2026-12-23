@@ -175,6 +175,22 @@ pub fn test_ignore_all_in_file() {
 }
 
 #[test]
+pub fn test_ignore_all_in_file_skips_blank_lines() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let ignore_file = temp_dir.path().join("ignore");
+    std::fs::write(&ignore_file, "\\.secret\n\n   \n").unwrap();
+
+    let output = build_command(vec![
+        "-c".as_ref(),
+        "-I".as_ref(),
+        ignore_file.as_os_str(),
+        "tests/test_dir_hidden_entries/".as_ref(),
+    ]);
+    assert!(output.contains(".hidden_file"), "{output}");
+    assert!(!output.contains(".secret"), "{output}");
+}
+
+#[test]
 pub fn test_ignore_all_in_file_rejects_invalid_regex() {
     let temp_dir = tempfile::tempdir().unwrap();
     let ignore_file = temp_dir.path().join("ignore");
