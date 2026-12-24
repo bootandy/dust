@@ -310,6 +310,25 @@ pub fn test_with_bad_param() {
 }
 
 #[test]
+pub fn test_missing_path_does_not_hide_the_only_path_found() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("found.txt"), b"found").unwrap();
+
+    for args in [vec!["found.txt"], vec!["-j", "found.txt"], vec!["-d0", "."]] {
+        let output = cargo_bin_cmd!("dust")
+            .current_dir(dir.path())
+            .args(["-P", "-c"])
+            .args(&args)
+            .arg("missing.txt")
+            .unwrap();
+        let stdout = str::from_utf8(&output.stdout).unwrap();
+        let stderr = str::from_utf8(&output.stderr).unwrap();
+        assert!(stdout.contains(args[args.len() - 1]), "{args:?}: {stdout}");
+        assert!(stderr.contains("No such file or directory: missing.txt"));
+    }
+}
+
+#[test]
 pub fn test_hidden_flag() {
     // Check we can see the hidden file normally
     let output = build_command(vec!["-c", "tests/test_dir_hidden_entries/"]);
