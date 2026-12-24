@@ -27,6 +27,7 @@ pub struct Config {
     pub screen_reader: Option<bool>,
     pub ignore_hidden: Option<bool>,
     pub limit_filesystem: Option<bool>,
+    pub shared_blocks: Option<bool>,
     pub output_format: Option<String>,
     pub min_size: Option<String>,
     pub only_dir: Option<bool>,
@@ -46,21 +47,16 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn get_files0_from(&self, options: &Cli) -> Option<String> {
-        let from_file = &options.files0_from;
-        match from_file {
-            None => self.files0_from.as_ref().map(|x| x.to_string()),
-            Some(x) => Some(x.to_string()),
-        }
+    pub fn get_path_list<'a>(&'a self, options: &'a Cli) -> Option<(&'a str, bool)> {
+        options
+            .files0_from
+            .as_deref()
+            .map(|path| (path, true))
+            .or_else(|| options.files_from.as_deref().map(|path| (path, false)))
+            .or_else(|| self.files0_from.as_deref().map(|path| (path, true)))
+            .or_else(|| self.files_from.as_deref().map(|path| (path, false)))
     }
 
-    pub fn get_files_from(&self, options: &Cli) -> Option<String> {
-        let from_file = &options.files_from;
-        match from_file {
-            None => self.files_from.as_ref().map(|x| x.to_string()),
-            Some(x) => Some(x.to_string()),
-        }
-    }
     pub fn get_no_colors(&self, options: &Cli) -> bool {
         Some(true) == self.no_colors || options.no_colors
     }
@@ -78,6 +74,9 @@ impl Config {
     }
     pub fn get_limit_filesystem(&self, options: &Cli) -> bool {
         Some(true) == self.limit_filesystem || options.limit_filesystem
+    }
+    pub fn get_shared_blocks(&self, options: &Cli) -> bool {
+        Some(true) == self.shared_blocks || options.shared_blocks
     }
     pub fn get_full_paths(&self, options: &Cli) -> bool {
         Some(true) == self.display_full_paths || options.full_paths

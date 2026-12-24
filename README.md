@@ -55,6 +55,10 @@ curl -sSfL https://raw.githubusercontent.com/bootandy/dust/refs/heads/master/ins
 
 - `sudo dnf install du-dust`
 
+#### Zypper (openSUSE)
+
+- `sudo zypper install dust`
+
 #### [Snap](https://ubuntu.com/core/services/guide/snaps-intro) Ubuntu and [supported systems](https://snapcraft.io/docs/installing-snapd)
 
 - `snap install dust`
@@ -87,6 +91,8 @@ Note: `dust` installed through `snap` can only access files stored in the `/home
 - Windows GNU version - works
 - Windows MSVC - requires: [VCRUNTIME140.dll](https://docs.microsoft.com/en-gb/cpp/windows/latest-supported-vc-redist?view=msvc-170)
 
+After Scoop (or another Windows package manager), open a **new** terminal so `dust` is on your `PATH`.
+
 #### Download
 
 - Download Linux/Mac binary from [Releases](https://github.com/bootandy/dust/releases)
@@ -111,6 +117,7 @@ Usage: dust <dir>
 Usage: dust <dir>  <another_dir> <and_more>
 Usage: dust -p (full-path - Show fullpath of the subdirectories)
 Usage: dust -s (apparent-size - shows the length of the file as opposed to the amount of disk space it uses)
+Usage: dust --shared-blocks (Count blocks shared between copy-on-write clones only once. macOS 14+: files that are full APFS clones of each other, e.g. from `cp -c`; a clone that has since been partly rewritten is still counted in full. Linux: blocks shared through reflinks on btrfs, XFS, OCFS2 and bcachefs, e.g. from `cp --reflink`; slower there, as every file on those filesystems is opened)
 Usage: dust -n 30  (Shows 30 directories instead of the default [default is terminal height])
 Usage: dust -d 3  (Shows 3 levels of subdirectories)
 Usage: dust -D (Show only directories (eg dust -D))
