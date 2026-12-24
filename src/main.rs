@@ -293,6 +293,7 @@ fn main() {
 
     init_rayon(&threads_to_use).install(|| {
         let top_level_nodes = walk_it(simplified_dirs, &walk_data);
+        let nothing_found = top_level_nodes.is_empty();
 
         let tree = match summarize_file_types {
             true => get_all_file_types(&top_level_nodes, number_of_lines, walk_data.by_filetime),
@@ -322,7 +323,7 @@ fn main() {
         let final_errors = walk_data.errors.lock().unwrap();
         print_any_errors(print_errors, &final_errors);
 
-        if tree.children.is_empty() && !final_errors.file_not_found.is_empty() {
+        if nothing_found && !final_errors.file_not_found.is_empty() {
             std::process::exit(1)
         } else {
             print_output(
