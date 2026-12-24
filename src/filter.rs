@@ -192,7 +192,12 @@ fn handle_duplicate_top_level_names(top_level_nodes: Vec<Node>, short_paths: boo
                 for _ in 0..dir_walk_up_count {
                     folders.next();
                 }
-                match folders.next() {
+                // The root directory is not a usable label: appending "(/)" would split
+                // the name into two path components and only ")" would be printed
+                let parent = folders
+                    .next()
+                    .filter(|parent| !Path::new(parent).has_root());
+                match parent {
                     // Add (parent_name) to path of Node
                     Some(data) => {
                         let parent = encode_u8(data.as_encoded_bytes());
@@ -215,5 +220,43 @@ fn handle_duplicate_top_level_names(top_level_nodes: Vec<Node>, short_paths: boo
         new_top_nodes
     } else {
         top_level_nodes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed_names(paths: &[&str]) -> Vec<String> {
+        let nodes = paths
+            .iter()
+            .map(|path| Node {
+                name: PathBuf::from(path),
+                size: 1,
+                children: vec![],
+                inode_device: None,
+                depth: 0,
+            })
+            .collect();
+        handle_duplicate_top_level_names(nodes, true)
+            .iter()
+            .map(|node| get_printable_name(&node.name, true))
+            .collect()
+    }
+
+    #[test]
+    fn test_duplicate_name_directly_under_root() {
+        assert_eq!(
+            printed_names(&["/home", "/mnt/home"]),
+            ["home", "home(mnt)"]
+        );
+    }
+
+    #[test]
+    fn test_duplicate_names_reaching_root_in_later_rounds() {
+        assert_eq!(
+            printed_names(&["/etc", "/a/x/home", "/b/x/home"]),
+            ["etc", "home(x)(a)", "home(x)(b)"]
+        );
     }
 }
