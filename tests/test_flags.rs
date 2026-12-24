@@ -678,3 +678,30 @@ pub fn test_shared_blocks_counts_reflinks_once() {
     // The clone is free; the partial clone costs only its rewritten block
     assert_eq!(counted_thrice - counted_once, 2 * file_size - 4096);
 }
+
+#[test]
+fn test_invalid_default_config_file_is_reported() {
+    let home = tempfile::tempdir().unwrap();
+    // number-of-lines expects an integer, so this file can't be loaded
+    std::fs::write(home.path().join(".dust.toml"), "number-of-lines = \"5\"\n").unwrap();
+    let config_dir = home.path().join(".config").join("dust");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("config.toml"), "skip-total = true\n").unwrap();
+
+    let mut cmd = cargo_bin_cmd!("dust");
+    let output = cmd
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .arg("-P")
+        .arg("-c")
+        .arg("tests/test_dir")
+        .unwrap();
+
+    let stderr = str::from_utf8(&output.stderr).unwrap();
+    assert!(stderr.contains("Ignoring invalid config file"), "{stderr}");
+    assert!(stderr.contains(".dust.toml"), "{stderr}");
+    // The next location is still used
+    let stdout = str::from_utf8(&output.stdout).unwrap();
+    assert!(!stdout.contains("(total)"), "{stdout}");
+}

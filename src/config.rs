@@ -306,10 +306,17 @@ pub fn get_config(conf_path: Option<&String>) -> Config {
                     .map(PathBuf::from);
 
                 for path in get_config_locations(home, config_home) {
-                    if path.exists()
-                        && let Ok(config) = Config::from_config_file(&path)
-                    {
-                        return config;
+                    if path.exists() {
+                        match Config::from_config_file(&path) {
+                            Ok(config) => return config,
+                            Err(e) => {
+                                eprintln!(
+                                    "Ignoring invalid config file '{}': {}",
+                                    path.display(),
+                                    e
+                                )
+                            }
+                        }
                     }
                 }
             }
