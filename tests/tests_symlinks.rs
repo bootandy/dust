@@ -138,6 +138,31 @@ pub fn test_root_symlink_to_dir_no_follow() {
     );
 }
 
+// Regression: with `-x`, a root symlink into another filesystem was compared
+// against the filesystem of the link, so everything below it was skipped.
+#[cfg(target_os = "linux")]
+#[test]
+pub fn test_root_symlink_to_other_filesystem_with_limit_filesystem() {
+    let dir = Builder::new().tempdir().unwrap();
+    // procfs is always a different filesystem from the temp dir
+    let link_s = link_it(dir.path().join("link"), "/proc/sys/kernel/random", true);
+
+    let mut cmd = cargo_bin_cmd!("dust");
+    let output = cmd
+        .args(["-x", "-p", "-c", "-w", "999", &link_s])
+        .unwrap()
+        .stdout;
+    let output = str::from_utf8(&output).unwrap();
+    let file_line = format!("── {}/boot_id", link_s);
+    assert!(
+        output.contains(&file_line),
+        "expected `{}` in output, got:
+{}",
+        file_line,
+        output
+    );
+}
+
 #[cfg_attr(target_os = "windows", ignore)]
 #[test]
 pub fn test_recursive_sym_link() {

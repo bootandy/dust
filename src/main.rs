@@ -215,7 +215,7 @@ fn main() {
     }
 
     let allowed_filesystems = if limit_filesystem {
-        get_filesystem_devices(&target_dirs, follow_links)
+        get_filesystem_devices(&target_dirs)
     } else {
         Default::default()
     };
