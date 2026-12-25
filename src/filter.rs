@@ -45,7 +45,9 @@ pub fn get_biggest(
 
         let nodes = handle_duplicate_top_level_names(top_level_nodes, display_data.short_paths);
         root = total_node_builder(size, nodes);
-        heap = always_add_children(&display_data, &root, heap);
+        // Always show the inputs: they may have been renamed by
+        // handle_duplicate_top_level_names, so their name is not a real path
+        heap = always_add_children(&display_data, &root, heap, false);
     } else {
         root = top_level_nodes.into_iter().next().unwrap();
         heap = add_children(&display_data, &root, heap);
@@ -102,7 +104,7 @@ fn add_children<'a>(
     heap: BinaryHeap<&'a Node>,
 ) -> BinaryHeap<&'a Node> {
     if display_data.depth > file_or_folder.depth {
-        always_add_children(display_data, file_or_folder, heap)
+        always_add_children(display_data, file_or_folder, heap, display_data.only_dir)
     } else {
         heap
     }
@@ -112,6 +114,7 @@ fn always_add_children<'a>(
     display_data: &AggregateData,
     file_or_folder: &'a Node,
     mut heap: BinaryHeap<&'a Node>,
+    only_dir: bool,
 ) -> BinaryHeap<&'a Node> {
     heap.extend(
         file_or_folder
@@ -121,11 +124,7 @@ fn always_add_children<'a>(
                 Some(ms) => c.size > ms as u64,
                 None => !display_data.using_a_filter || c.name.is_file() || c.size > 0,
             })
-            .filter(|c| {
-                // Top level nodes may have been renamed by
-                // handle_duplicate_top_level_names, so their name is not a real path
-                !display_data.only_dir || c.depth == 0 || c.name.is_dir()
-            }),
+            .filter(|c| !only_dir || c.name.is_dir()),
     );
     heap
 }

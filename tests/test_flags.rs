@@ -550,6 +550,27 @@ pub fn test_handle_duplicate_names_only_dir() {
     assert!(output.contains("dave"), "{output}");
 }
 
+#[test]
+pub fn test_only_dir_hides_files() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let sub_dir = temp_dir.path().join("sub_dir");
+    std::fs::create_dir(&sub_dir).unwrap();
+    std::fs::write(temp_dir.path().join("top_file"), b"hello").unwrap();
+    std::fs::write(sub_dir.join("sub_file"), b"hello").unwrap();
+
+    let one_input = build_command(vec!["-D".as_ref(), temp_dir.path().as_os_str()]);
+    let two_inputs = build_command(vec![
+        "-D".as_ref(),
+        temp_dir.path().as_os_str(),
+        "ci".as_ref(),
+    ]);
+    for output in [one_input, two_inputs] {
+        assert!(output.contains("sub_dir"), "{output}");
+        assert!(!output.contains("top_file"), "{output}");
+        assert!(!output.contains("sub_file"), "{output}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 pub fn test_shared_blocks_counts_clones_once() {
