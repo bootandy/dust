@@ -25,6 +25,38 @@ fn build_command<T: AsRef<OsStr>>(command_args: Vec<T>) -> String {
 }
 
 #[test]
+fn rsync_filter_matches_relative_to_each_root_in_rule_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("rules");
+    std::fs::write(&rules, "# backup\n- /foo\n+ keep.tmp\n- *.tmp\n- cache/\n").unwrap();
+    let root = dir.path().join("data");
+    for subdir in ["foo", "nested/foo", "cache"] {
+        std::fs::create_dir_all(root.join(subdir)).unwrap();
+    }
+    for file in [
+        "foo/at_root",
+        "nested/foo/inside",
+        "keep.tmp",
+        "drop.tmp",
+        "cache/ignored",
+    ] {
+        std::fs::write(root.join(file), b"data").unwrap();
+    }
+
+    let output = build_command(vec![
+        "-c",
+        "--rsync-filter",
+        rules.to_str().unwrap(),
+        root.to_str().unwrap(),
+    ]);
+    assert!(output.contains("inside"));
+    assert!(output.contains("keep.tmp"));
+    assert!(!output.contains("at_root"));
+    assert!(!output.contains("drop.tmp"));
+    assert!(!output.contains("ignored"));
+}
+
+#[test]
 fn test_filetime_output_uses_unix_timestamp() {
     let temp_dir = tempfile::tempdir().unwrap();
     std::fs::write(temp_dir.path().join("recent.txt"), b"recent").unwrap();
