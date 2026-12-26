@@ -39,6 +39,11 @@ pub struct Cli {
     #[arg(short('I'), long, value_name("FILE"), value_hint(ValueHint::FilePath))]
     pub ignore_all_in_file: Option<String>,
 
+    /// Read ordered rsync-style + and - rules from one file. Supports / anchors,
+    /// directory suffixes, * and ? within a path component.
+    #[arg(long, value_name("FILE"), value_hint(ValueHint::FilePath))]
+    pub rsync_filter: Option<String>,
+
     /// dereference sym links - Treat sym links as directories and go into them
     #[arg(short('L'), long)]
     pub dereference_links: bool,

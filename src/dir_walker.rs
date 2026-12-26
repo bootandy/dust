@@ -43,6 +43,7 @@ pub enum Operator {
 }
 
 pub struct WalkData<'a> {
+    pub rsync_rules: &'a [crate::rsync_filter::Rule],
     pub ignore_directories: HashSet<PathBuf>,
     pub filter_regex: &'a [Regex],
     pub invert_filter_regex: &'a [Regex],
@@ -529,6 +530,16 @@ fn process_entry<'scope>(
     // up to 3 times per entry.
     let path = entry.path();
     let file_type = entry.file_type().ok()?;
+    if !walk_data.rsync_rules.is_empty()
+        && crate::rsync_filter::excluded(
+            walk_data.rsync_rules,
+            &path,
+            pending.depth,
+            file_type.is_dir(),
+        )
+    {
+        return None;
+    }
     // Fetch metadata at most once per entry. Without filters, the
     // per-file stat lives inside `build_node` as before. With filters,
     // we used to stat twice — once in `ignore_file` for the filter
@@ -771,6 +782,7 @@ mod tests {
         use crate::PIndicator;
         let indicator = PIndicator::build_me();
         WalkData {
+            rsync_rules: &[],
             ignore_directories: HashSet::new(),
             filter_regex: &[],
             invert_filter_regex: &[],

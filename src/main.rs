@@ -8,6 +8,7 @@ mod filter_type;
 mod node;
 mod platform;
 mod progress;
+mod rsync_filter;
 mod utils;
 
 use crate::cli::Cli;
@@ -222,6 +223,15 @@ fn main() {
 
     let simplified_dirs = simplify_dir_names(&target_dirs);
 
+    let rsync_rules = options.rsync_filter.as_ref().map(|file| {
+        read_to_string(file)
+            .and_then(|text| rsync_filter::parse(&text))
+            .unwrap_or_else(|err| {
+                eprintln!("Failed to load rsync filter {file}: {err}");
+                process::exit(1);
+            })
+    });
+
     let ignored_full_path: HashSet<PathBuf> = ignore_directories
         .into_iter()
         .flat_map(|x| simplified_dirs.iter().map(move |d| d.join(&x)))
@@ -264,6 +274,7 @@ fn main() {
         || !invert_filter_regexs.is_empty();
 
     let walk_data = WalkData {
+        rsync_rules: rsync_rules.as_deref().unwrap_or_default(),
         ignore_directories: ignored_full_path,
         filter_regex: &filter_regexs,
         invert_filter_regex: &invert_filter_regexs,
