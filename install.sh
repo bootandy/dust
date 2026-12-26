@@ -87,9 +87,7 @@ get_target() {
         if [ "$ARCH" = "x86_64" ]; then
             TARGET="x86_64-apple-darwin"
         elif [ "$ARCH" = "aarch64" ]; then
-            # For Apple Silicon, use x86_64 with Rosetta if native build not available
-            TARGET="x86_64-apple-darwin"
-            warn "Using x86_64 binary (will run via Rosetta 2 on Apple Silicon)"
+            TARGET="aarch64-apple-darwin"
         else
             error "Unsupported macOS architecture: $ARCH"
         fi
@@ -217,17 +215,17 @@ main() {
     
     detect_os
     detect_arch
-    get_latest_version
+    if [ -n "$DUST_VERSION" ]; then
+        VERSION="${DUST_VERSION#v}"
+        info "Using specified version: v$VERSION"
+    else
+        get_latest_version
+    fi
     get_target
     download_and_install
     
     echo ""
     info "Installation complete! Try running: ${GREEN}dust${NC}"
 }
-
-# Allow version to be specified via environment variable
-if [ -n "$DUST_VERSION" ]; then
-    VERSION="$DUST_VERSION"
-fi
 
 main

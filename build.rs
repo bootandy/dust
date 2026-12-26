@@ -3,7 +3,7 @@ use clap_complete::{generate_to, shells::*};
 use clap_mangen::Man;
 use std::fs::File;
 use std::io::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 include!("src/cli.rs");
 
@@ -17,18 +17,25 @@ fn main() -> Result<(), Error> {
         println!("cargo::rustc-cfg=shared_extents");
     }
 
-    let outdir = "completions";
+    let outdir = std::env::var_os("DUST_GENERATED_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(&std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"))
+                .join("generated")
+        });
+    println!("cargo:rerun-if-env-changed=DUST_GENERATED_DIR");
+    std::fs::create_dir_all(&outdir)?;
+
     let app_name = "dust";
     let mut cmd = Cli::command();
 
-    generate_to(Bash, &mut cmd, app_name, outdir)?;
-    generate_to(Zsh, &mut cmd, app_name, outdir)?;
-    generate_to(Fish, &mut cmd, app_name, outdir)?;
-    generate_to(PowerShell, &mut cmd, app_name, outdir)?;
-    generate_to(Elvish, &mut cmd, app_name, outdir)?;
+    generate_to(Bash, &mut cmd, app_name, &outdir)?;
+    generate_to(Zsh, &mut cmd, app_name, &outdir)?;
+    generate_to(Fish, &mut cmd, app_name, &outdir)?;
+    generate_to(PowerShell, &mut cmd, app_name, &outdir)?;
+    generate_to(Elvish, &mut cmd, app_name, &outdir)?;
 
-    let file = Path::new("man-page").join("dust.1");
-    std::fs::create_dir_all("man-page")?;
+    let file = outdir.join("dust.1");
     let mut file = File::create(file)?;
 
     Man::new(cmd).render(&mut file)?;
