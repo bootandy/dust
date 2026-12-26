@@ -76,9 +76,9 @@ pub fn fill_remaining_lines<'a>(
         let line = heap.pop();
         match line {
             Some(line) => {
-                // If we are not doing only_file OR if we are doing
-                // only_file and it has no children (ie is a file not a dir)
-                if !display_data.only_file || line.children.is_empty() {
+                // Directories can have no children when empty or when filtered,
+                // so only a real filesystem path identifies a file here.
+                if !display_data.only_file || line.name.is_file() {
                     allowed_nodes.insert(line.name.as_path(), line);
                 }
                 if !keep_collapsed.contains(&line.name) {
