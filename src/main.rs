@@ -116,6 +116,10 @@ fn get_regex_value(maybe_value: Option<&Vec<String>>) -> Vec<Regex> {
 fn main() {
     let options = Cli::parse();
     let config = get_config(options.config.as_ref());
+    if let Err(conflict) = config.validate_conflicts(&options) {
+        eprintln!("error: {conflict}");
+        process::exit(1);
+    }
 
     let errors = RuntimeErrors::default();
     let error_listen_for_ctrlc = Arc::new(Mutex::new(errors));
