@@ -2,7 +2,10 @@ use assert_cmd::{Command, cargo_bin_cmd};
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::{Command as StdCommand, Stdio};
 use std::str;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tempfile::Builder;
 use tempfile::TempDir;
@@ -27,6 +30,26 @@ fn link_it(link_path: PathBuf, file_path_s: &str, is_soft: bool) -> String {
     c.arg(link_name_s);
     assert!(c.output().is_ok());
     link_name_s.into()
+}
+
+fn run_with_timeout(mut command: StdCommand, timeout: Duration) -> std::process::Output {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let started = Instant::now();
+
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("dust command timed out after {timeout:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    child.wait_with_output().unwrap()
 }
 
 #[cfg_attr(target_os = "windows", ignore)]
@@ -178,15 +201,12 @@ pub fn test_recursive_sym_link_with_dereference_skips_repeated_directory() {
     let link_name = dir.path().join("loop");
     link_it(link_name.clone(), dir_s, true);
 
-    let mut cmd = cargo_bin_cmd!("dust");
-    let output = cmd
-        .env("USERPROFILE", dir.path())
+    let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("dust"));
+    cmd.env("USERPROFILE", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
-        .timeout(std::time::Duration::from_secs(10))
-        .args(["-L", "-p", "-c", "-w", "999", dir_s])
-        .unwrap()
-        .stdout;
-    let output = str::from_utf8(&output).unwrap();
+        .args(["-L", "-p", "-c", "-w", "999", dir_s]);
+    let output = run_with_timeout(cmd, Duration::from_secs(10));
+    let output = str::from_utf8(&output.stdout).unwrap();
 
     assert_eq!(
         output.matches("notes.txt").count(),
@@ -230,15 +250,12 @@ pub fn test_recursive_junction_with_dereference_skips_repeated_directory() {
         }
     }
 
-    let mut cmd = cargo_bin_cmd!("dust");
-    let output = cmd
-        .env("USERPROFILE", dir.path())
+    let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("dust"));
+    cmd.env("USERPROFILE", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
-        .timeout(std::time::Duration::from_secs(10))
-        .args(["-L", "-p", "-c", "-w", "999", dir_s])
-        .unwrap()
-        .stdout;
-    let output = str::from_utf8(&output).unwrap();
+        .args(["-L", "-p", "-c", "-w", "999", dir_s]);
+    let output = run_with_timeout(cmd, Duration::from_secs(10));
+    let output = str::from_utf8(&output.stdout).unwrap();
 
     assert_eq!(
         output.matches("notes.txt").count(),
