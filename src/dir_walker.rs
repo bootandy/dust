@@ -32,7 +32,8 @@ use std::fs::DirEntry;
 
 use crate::node::FileTime;
 use crate::platform::{
-    MetadataTuple, SharedBlocks, get_metadata, get_shared_blocks, tuple_from_metadata,
+    DirectoryIdentity, MetadataTuple, SharedBlocks, get_metadata, get_shared_blocks,
+    tuple_from_metadata,
 };
 
 #[derive(Debug)]
@@ -74,6 +75,10 @@ pub struct WalkData<'a> {
 // The `SharedBlocks` of files that share blocks, by (inode, device).
 pub type SharedMap = FxHashMap<(u64, u64), SharedBlocks>;
 
+// Directory identities already claimed by this walk. Shared across all roots
+// and rayon tasks so two links to one directory cannot be scanned twice.
+type VisitedDirs = Arc<Mutex<FxHashSet<DirectoryIdentity>>>;
+
 // Shared blocks already counted: (device, clone id) pairs.
 #[cfg(not(shared_extents))]
 type CountedShared = FxHashSet<(u64, NonZeroU64)>;
@@ -112,6 +117,7 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
     let mut inodes: FxHashSet<(u64, u64)> = FxHashSet::default();
     let mut counted = CountedShared::default();
     let mut top_level_nodes: Vec<Node> = Vec::new();
+    let visited_dirs: VisitedDirs = Arc::new(Mutex::new(FxHashSet::default()));
 
     for d in dirs {
         walk_data.progress_data.clear_state(&d);
@@ -153,7 +159,8 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
         // Single scope per root: all descendant work runs as flat tasks inside
         // it, so stack depth is O(1) regardless of tree depth.
         rayon::scope(|s| {
-            s.spawn(move |s| walk_dir(s, root, walk_data));
+            let visited_dirs = visited_dirs.clone();
+            s.spawn(move |s| walk_dir(s, root, walk_data, visited_dirs));
         });
 
         walk_data
@@ -420,6 +427,7 @@ fn walk_dir<'scope>(
     scope: &rayon::Scope<'scope>,
     pending: Arc<PendingDir>,
     walk_data: &'scope WalkData<'scope>,
+    visited_dirs: VisitedDirs,
 ) {
     let md_result = if pending.is_symlink {
         fs::metadata(&pending.dir)
@@ -437,6 +445,23 @@ fn walk_dir<'scope>(
     let _ = pending.cached_metadata.set(tuple);
 
     if is_dir_path {
+        if walk_data.follow_links {
+            #[cfg(target_family = "unix")]
+            let identity = md_result
+                .as_ref()
+                .ok()
+                .and_then(crate::platform::directory_identity);
+            #[cfg(target_family = "windows")]
+            let identity = crate::platform::directory_identity(&pending.dir);
+
+            if let Some(identity) = identity
+                && !visited_dirs.lock().unwrap().insert(identity)
+            {
+                finalize_chain(pending, walk_data, false);
+                return;
+            }
+        }
+
         // EINTR is the only retryable error. Looping iteratively (rather than
         // recursing on retry, like the old code) keeps stack depth O(1).
         loop {
@@ -491,7 +516,7 @@ fn walk_dir<'scope>(
             let file_nodes: Vec<Node> = collected
                 .into_par_iter()
                 .filter_map(|r| match r {
-                    Ok(entry) => process_entry(scope, &pending, &entry, walk_data),
+                    Ok(entry) => process_entry(scope, &pending, &entry, walk_data, &visited_dirs),
                     Err(failed) => {
                         record_error(&failed, &pending.dir, walk_data);
                         None
@@ -510,7 +535,7 @@ fn walk_dir<'scope>(
         editable_error.file_not_found.insert(bad_file);
     }
 
-    finalize_chain(pending, walk_data);
+    finalize_chain(pending, walk_data, true);
 }
 
 // Returns the file's Node when the entry is a file (so the caller can
@@ -522,6 +547,7 @@ fn process_entry<'scope>(
     pending: &Arc<PendingDir>,
     entry: &DirEntry,
     walk_data: &'scope WalkData<'scope>,
+    visited_dirs: &VisitedDirs,
 ) -> Option<Node> {
     // Compute path + file_type once per entry and thread them through.
     // `entry.path()` allocates a PathBuf; `entry.file_type()` can require a
@@ -575,7 +601,8 @@ fn process_entry<'scope>(
             children: Mutex::new(Vec::new()),
             cached_metadata: OnceLock::new(),
         });
-        scope.spawn(move |s| walk_dir(s, child, walk_data));
+        let visited_dirs = visited_dirs.clone();
+        scope.spawn(move |s| walk_dir(s, child, walk_data, visited_dirs));
         return None;
     }
 
@@ -675,7 +702,9 @@ fn process_entry<'scope>(
 //   2. pending hits 0 and parent is None: this is the synthetic outer
 //      created in `walk_it`. Its `children` now holds the finished root
 //      Node; `walk_it` drains it after `rayon::scope` returns.
-fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
+// `emit_self` is false for an already-visited directory: it still bubbles its
+// completion through the parent chain, but contributes no Node.
+fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData, mut emit_self: bool) {
     let mut node_to_push: Option<Node> = None;
     loop {
         // Single critical section per directory: push the prior level's
@@ -705,15 +734,20 @@ fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
             (parent, std::mem::take(&mut *children_guard))
         };
         let cached = pending.cached_metadata.get().copied().flatten();
-        node_to_push = build_node(
-            pending.dir.clone(),
-            children,
-            cached,
-            pending.is_symlink,
-            false,
-            pending.depth,
-            walk_data,
-        );
+        node_to_push = if emit_self {
+            build_node(
+                pending.dir.clone(),
+                children,
+                cached,
+                pending.is_symlink,
+                false,
+                pending.depth,
+                walk_data,
+            )
+        } else {
+            None
+        };
+        emit_self = true;
         pending = parent;
     }
 }

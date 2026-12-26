@@ -39,6 +39,7 @@ pub struct DisplayData {
     pub num_chars_needed_on_left_most: usize,
     pub base_size: u64,
     pub longest_string_length: usize,
+    pub terminal_width: usize,
     pub ls_colors: LsColors,
 }
 
@@ -143,21 +144,17 @@ pub fn draw_it(
         find_biggest_size_str(root_node, &idd.output_format)
     };
 
-    assert!(
-        terminal_width > num_chars_needed_on_left_most + 2,
-        "Not enough terminal width"
-    );
-
-    let allowed_width = terminal_width - num_chars_needed_on_left_most - 2;
+    let allowed_width = terminal_width.saturating_sub(num_chars_needed_on_left_most + 2);
     let num_indent_chars = 3;
     let longest_string_length =
         find_longest_dir_name(root_node, num_indent_chars, allowed_width, &idd);
 
-    let max_bar_length = if no_percent_bars || longest_string_length + 7 >= allowed_width {
-        0
-    } else {
-        allowed_width - longest_string_length - 7
-    };
+    let max_bar_length =
+        if no_percent_bars || longest_string_length.saturating_add(7) >= allowed_width {
+            0
+        } else {
+            allowed_width - longest_string_length - 7
+        };
 
     let first_size_bar = repeat_n(BLOCKS[0], max_bar_length).collect();
 
@@ -166,6 +163,7 @@ pub fn draw_it(
         num_chars_needed_on_left_most,
         base_size: root_node.size,
         longest_string_length,
+        terminal_width,
         ls_colors: LsColors::from_env().unwrap_or_default(),
     };
     let draw_data = DrawData {
@@ -236,6 +234,11 @@ fn display_node(
     let bar_text = draw_data.generate_bar(node, level);
 
     let to_print = format_string(node, &indent, &bar_text, is_biggest, draw_data.display_data);
+    let to_print = if draw_data.display_data.initial.is_screen_reader {
+        to_print
+    } else {
+        truncate_to_width(&to_print, draw_data.display_data.terminal_width)
+    };
 
     if !draw_data.display_data.initial.is_reversed {
         writeln!(out, "{to_print}")?
@@ -262,6 +265,45 @@ fn display_node(
         writeln!(out, "{to_print}")?
     }
     Ok(())
+}
+
+fn truncate_to_width(value: &str, max_width: usize) -> String {
+    let mut truncated = String::new();
+    let mut width = 0usize;
+    let mut characters = value.char_indices().peekable();
+    let mut has_ansi = false;
+    let mut was_truncated = false;
+
+    while let Some((_, character)) = characters.next() {
+        if character == '\x1b' {
+            has_ansi = true;
+            truncated.push(character);
+            if characters.peek().is_some_and(|(_, next)| *next == '[') {
+                characters.next();
+                truncated.push('[');
+                for (_, next) in characters.by_ref() {
+                    truncated.push(next);
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width.saturating_add(character_width) > max_width {
+            was_truncated = true;
+            break;
+        }
+        width += character_width;
+        truncated.push(character);
+    }
+
+    if was_truncated && has_ansi {
+        truncated.push_str("\x1b[0m");
+    }
+    truncated
 }
 
 fn clean_indentation_string(s: &str) -> String {
@@ -317,26 +359,18 @@ fn pad_or_trim_filename(node: &DisplayNode, indent: &str, display_data: &Display
 
 fn maybe_trim_filename(name_in: String, indent: &str, display_data: &DisplayData) -> String {
     let indent_length = UnicodeWidthStr::width(indent);
-    assert!(
-        display_data.longest_string_length >= indent_length + 2,
-        "Terminal width not wide enough to draw directory tree"
-    );
-
-    let max_size = display_data.longest_string_length - indent_length;
+    let max_size = display_data
+        .longest_string_length
+        .saturating_sub(indent_length);
     if UnicodeWidthStr::width(&*name_in) > max_size {
+        if max_size < 2 {
+            return truncate_to_width(&name_in, max_size);
+        }
         // Truncate by display width, not by char count: wide characters (CJK,
         // emoji) take 2 columns each, so taking 'n' chars can overflow the line.
-        let mut width_left = max_size - 2;
-        let mut name = String::new();
-        for c in name_in.chars() {
-            let char_width = UnicodeWidthChar::width(c).unwrap_or(0);
-            if char_width > width_left {
-                break;
-            }
-            width_left -= char_width;
-            name.push(c);
-        }
-        name + ".."
+        let mut name = truncate_to_width(&name_in, max_size - 2);
+        name.push_str("..");
+        name
     } else {
         name_in
     }
@@ -538,6 +572,7 @@ mod tests {
             num_chars_needed_on_left_most: 5,
             base_size: 2_u64.pow(12), // 4.0K
             longest_string_length,
+            terminal_width: 80,
             ls_colors: LsColors::from_env().unwrap_or_default(),
         }
     }

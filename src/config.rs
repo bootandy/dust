@@ -47,6 +47,35 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn validate_conflicts(&self, options: &Cli) -> Result<(), &'static str> {
+        let only_dir = self.get_only_dir(options);
+        let only_file = self.get_only_file(options);
+
+        if only_dir && only_file {
+            return Err("--only-dir cannot be used with --only-file");
+        }
+
+        if options.filter.is_some()
+            && (self.invert_filter.is_some() || options.invert_filter.is_some())
+        {
+            return Err("--filter cannot be used with --invert-filter");
+        }
+
+        if options.file_types {
+            if self.depth.is_some() || options.depth.is_some() {
+                return Err("--file-types cannot be used with --depth");
+            }
+            if only_dir {
+                return Err("--file-types cannot be used with --only-dir");
+            }
+            if self.invert_filter.is_some() || options.invert_filter.is_some() {
+                return Err("--file-types cannot be used with --invert-filter");
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn get_path_list<'a>(&'a self, options: &'a Cli) -> Option<(&'a str, bool)> {
         options
             .files0_from

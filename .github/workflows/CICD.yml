@@ -7,6 +7,9 @@ env:
   PROJECT_DESC: "du + rust = dust"
   PROJECT_AUTH: "bootandy"
 
+permissions:
+  contents: read
+
 on: [push, pull_request, workflow_dispatch]
 
 concurrency:
@@ -20,16 +23,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-26-intel, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
       - name: typos-action
         if: matrix.os == 'ubuntu-latest'
-        uses: crate-ci/typos@v1.28.4
+        uses: crate-ci/typos@9d890159570d5018df91fedfa40b4730cd4a81b1 # v1.28.4
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -46,9 +49,9 @@ jobs:
           - { fs: btrfs, mkfs: mkfs.btrfs }
           - { fs: xfs, mkfs: mkfs.xfs -m reflink=1 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Mount a ${{ matrix.fs }} image
         run: |
           sudo apt-get -y update
@@ -80,20 +83,20 @@ jobs:
           - { os: ubuntu-latest, target: i686-unknown-linux-musl, use-cross: use-cross }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, use-cross: use-cross }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, use-cross: use-cross }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
+          - { os: macos-26-intel, target: aarch64-apple-darwin }
           - { os: windows-latest, target: i686-pc-windows-msvc }
           - { os: windows-latest, target: x86_64-pc-windows-gnu }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
           - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
           - { os: windows-11-arm, target: aarch64-pc-windows-gnullvm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Windows ARM64 GNU-family linker
         if: matrix.job.target == 'aarch64-pc-windows-gnullvm'
         id: msys2
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: CLANGARM64
           update: true
@@ -135,9 +138,6 @@ jobs:
           PKG_BASENAME=${PROJECT_NAME}-${REF_TAG:-$REF_SHAS}-${{ matrix.job.target }}
           PKG_NAME=${PKG_BASENAME}${PKG_suffix}
 
-          # deployable tag? (ie, leading "vM" or "M"; M == version number)
-          DEPLOY="" ; [[ $REF_TAG =~ ^[vV]?[0-9].* ]] && DEPLOY='true'
-
           # target-specific cargo options
           CARGO_FEATURES_OPTION=""
           [ -n "${{ matrix.job.features }}" ] && CARGO_FEATURES_OPTION='--features "${{ matrix.job.features }}"'
@@ -145,11 +145,12 @@ jobs:
           CARGO_USE_CROSS="true"
           case '${{ matrix.job.use-cross }}' in ''|0|f|false|n|no) CARGO_USE_CROSS="" ;; esac
 
-          # Cross-compiled Linux arm/aarch64/riscv64gc binaries can't be executed on the x86_64 build hosts.
+          # Cross-compiled Linux arm/aarch64/riscv64gc and macOS aarch64 binaries
+          # can't be executed on the Intel build hosts.
           JOB_DO_TESTING="true"
           CARGO_TEST_OPTIONS=""
           case ${{ matrix.job.target }} in
-            arm-unknown-linux-*|aarch64-unknown-linux-*|riscv64gc-unknown-linux-*) JOB_DO_TESTING="" ; CARGO_TEST_OPTIONS="--bin ${PROJECT_NAME}" ;;
+            arm-unknown-linux-*|aarch64-unknown-linux-*|riscv64gc-unknown-linux-*|aarch64-apple-darwin) JOB_DO_TESTING="" ; CARGO_TEST_OPTIONS="--bin ${PROJECT_NAME}" ;;
           esac
 
           # strip executable?
@@ -166,7 +167,6 @@ jobs:
             echo "EXE_suffix=${EXE_suffix}"
             echo "PKG_BASENAME=${PKG_BASENAME}"
             echo "PKG_NAME=${PKG_NAME}"
-            echo "DEPLOY=${DEPLOY}"
             echo "CARGO_FEATURES_OPTION=${CARGO_FEATURES_OPTION}"
             echo "CARGO_USE_CROSS=${CARGO_USE_CROSS}"
             echo "JOB_DO_TESTING=${JOB_DO_TESTING}"
@@ -179,7 +179,7 @@ jobs:
         run: mkdir -p '${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_BASENAME }}'
 
       - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.vars.outputs.TOOLCHAIN }}
           targets: ${{ matrix.job.target }}
@@ -205,6 +205,13 @@ jobs:
           [ -n "${{ steps.vars.outputs.CARGO_USE_CROSS }}" ] && RUNNER=cross
           $RUNNER build --locked --release --target=${{ matrix.job.target }} ${{ matrix.job.cargo-options }} ${{ steps.vars.outputs.CARGO_FEATURES_OPTION }}
 
+      - name: Generate packaging assets
+        if: matrix.job.target == 'i686-unknown-linux-musl' || matrix.job.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        env:
+          DUST_GENERATED_DIR: ${{ github.workspace }}
+        run: cargo build --locked
+
       - name: Install cargo-deb
         if: matrix.job.target == 'i686-unknown-linux-musl' || matrix.job.target == 'x86_64-unknown-linux-musl'
         shell: bash
@@ -224,17 +231,19 @@ jobs:
           $RUNNER test --locked --target=${{ matrix.job.target }} ${{ steps.vars.outputs.CARGO_TEST_OPTIONS }} ${{ matrix.job.cargo-options }} ${{ steps.vars.outputs.CARGO_FEATURES_OPTION }}
 
       - name: Archive executable artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.job.target }}
           path: target/${{ matrix.job.target }}/release/${{ env.PROJECT_NAME }}${{ steps.vars.outputs.EXE_suffix }}
+          if-no-files-found: error
 
       - name: Archive deb artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: matrix.job.target == 'i686-unknown-linux-musl' || matrix.job.target == 'x86_64-unknown-linux-musl'
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.job.target }}.deb
           path: target/${{ matrix.job.target }}/debian
+          if-no-files-found: error
 
       - name: Package
         shell: bash
@@ -249,12 +258,54 @@ jobs:
           esac
           popd >/dev/null
 
-      - name: Publish
-        uses: softprops/action-gh-release@v1
-        if: steps.vars.outputs.DEPLOY
+      - name: Archive package artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          files: |
-            ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
-            target/${{ matrix.job.target }}/debian/*.deb
+          name: ${{ env.PROJECT_NAME }}-${{ matrix.job.target }}.package
+          path: ${{ steps.vars.outputs.STAGING }}/${{ steps.vars.outputs.PKG_NAME }}
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [style, shared-blocks, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          CARGO_VERSION=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          TAG_VERSION=${GITHUB_REF_NAME#[vV]}
+          if [ "$CARGO_VERSION" != "$TAG_VERSION" ]; then
+            printf '::error::Tag %s does not match Cargo.toml version %s\n' "$GITHUB_REF_NAME" "$CARGO_VERSION" >&2
+            exit 1
+          fi
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release-assets
+          while IFS= read -r -d '' file; do
+            cp "$file" release-assets/
+          done < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \) -print0)
+          if [ -z "$(find release-assets -type f -print -quit)" ]; then
+            echo "::error::No release assets were downloaded" >&2
+            exit 1
+          fi
+          cd release-assets
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+      - name: Publish
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          files: release-assets/*
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

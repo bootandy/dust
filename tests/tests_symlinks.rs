@@ -2,7 +2,10 @@ use assert_cmd::{Command, cargo_bin_cmd};
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::{Command as StdCommand, Stdio};
 use std::str;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tempfile::Builder;
 use tempfile::TempDir;
@@ -27,6 +30,26 @@ fn link_it(link_path: PathBuf, file_path_s: &str, is_soft: bool) -> String {
     c.arg(link_name_s);
     assert!(c.output().is_ok());
     link_name_s.into()
+}
+
+fn run_with_timeout(mut command: StdCommand, timeout: Duration) -> std::process::Output {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let started = Instant::now();
+
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("dust command timed out after {timeout:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    child.wait_with_output().unwrap()
 }
 
 #[cfg_attr(target_os = "windows", ignore)]
@@ -165,4 +188,85 @@ pub fn test_recursive_sym_link() {
 
     assert!(output.contains(a.as_str()));
     assert!(output.contains(b.as_str()));
+}
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_recursive_sym_link_with_dereference_skips_repeated_directory() {
+    let dir = Builder::new().tempdir().unwrap();
+    let dir_s = dir.path().to_str().unwrap();
+    let file = build_temp_file(&dir);
+    assert!(file.exists());
+
+    let link_name = dir.path().join("loop");
+    link_it(link_name.clone(), dir_s, true);
+
+    let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("dust"));
+    cmd.env("USERPROFILE", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(["-L", "-p", "-c", "-w", "999", dir_s]);
+    let output = run_with_timeout(cmd, Duration::from_secs(10));
+    let output = str::from_utf8(&output.stdout).unwrap();
+
+    assert_eq!(
+        output.matches("notes.txt").count(),
+        1,
+        "expected the loop target to be visited once, got:\n{}",
+        output
+    );
+    assert!(
+        !output.contains(&format!("{}/loop", dir_s)),
+        "expected the repeated directory to be skipped, got:\n{}",
+        output
+    );
+}
+
+#[cfg(windows)]
+#[test]
+pub fn test_recursive_junction_with_dereference_skips_repeated_directory() {
+    let dir = Builder::new().tempdir().unwrap();
+    let dir_s = dir.path().to_str().unwrap();
+    let file = build_temp_file(&dir);
+    assert!(file.exists());
+
+    let link_name = dir.path().join("loop");
+    let junction = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link_name)
+        .arg(dir_s)
+        .output();
+    match junction {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            eprintln!(
+                "skipping junction test: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        Err(error) => {
+            eprintln!("skipping junction test: {error}");
+            return;
+        }
+    }
+
+    let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("dust"));
+    cmd.env("USERPROFILE", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(["-L", "-p", "-c", "-w", "999", dir_s]);
+    let output = run_with_timeout(cmd, Duration::from_secs(10));
+    let output = str::from_utf8(&output.stdout).unwrap();
+
+    assert_eq!(
+        output.matches("notes.txt").count(),
+        1,
+        "expected the loop target to be visited once, got:\n{}",
+        output
+    );
+    let loop_path = link_name.to_str().unwrap();
+    assert!(
+        !output.contains(loop_path),
+        "expected the repeated directory to be skipped, got:\n{}",
+        output
+    );
 }

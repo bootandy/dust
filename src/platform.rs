@@ -3,6 +3,9 @@ use std::fs;
 
 use std::path::Path;
 
+#[cfg(target_family = "windows")]
+use std::path::PathBuf;
+
 #[cfg(target_family = "unix")]
 fn get_block_size() -> u64 {
     // All os specific implementations of MetadataExt seem to define a block as 512 bytes
@@ -15,6 +18,24 @@ type FileTime = (i64, i64, i64);
 
 /// The parsed stat fields the walker consumes.
 pub type MetadataTuple = (u64, Option<InodeAndDevice>, FileTime);
+
+/// Stable identity for a directory reached through different paths.
+#[cfg(target_family = "unix")]
+pub type DirectoryIdentity = InodeAndDevice;
+
+#[cfg(target_family = "windows")]
+pub type DirectoryIdentity = PathBuf;
+
+#[cfg(target_family = "unix")]
+pub fn directory_identity(metadata: &std::fs::Metadata) -> Option<DirectoryIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.ino(), metadata.dev()))
+}
+
+#[cfg(target_family = "windows")]
+pub fn directory_identity(path: &Path) -> Option<DirectoryIdentity> {
+    fs::canonicalize(path).ok()
+}
 
 #[cfg(target_family = "unix")]
 pub fn get_metadata<P: AsRef<Path>>(
