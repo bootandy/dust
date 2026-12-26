@@ -678,3 +678,19 @@ pub fn test_shared_blocks_counts_reflinks_once() {
     // The clone is free; the partial clone costs only its rewritten block
     assert_eq!(counted_thrice - counted_once, 2 * file_size - 4096);
 }
+
+#[test]
+fn test_filecount_conflicts_with_filetime() {
+    // Both flags redefine the directory "size", so the result has no meaning
+    let output = cargo_bin_cmd!("dust")
+        .args(["-P", "-f", "-m", "m", "tests/test_dir"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains("cannot be used with")
+    );
+}

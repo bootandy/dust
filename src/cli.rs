@@ -194,7 +194,7 @@ pub struct Cli {
 
     /// Directory 'size' is max filetime of child files instead of disk size.
     /// while a/c/m for last accessed/changed/modified time
-    #[arg(short('m'), long, value_enum)]
+    #[arg(short('m'), long, value_enum, conflicts_with("filecount"))]
     pub filetime: Option<FileTime>,
 }
 
