@@ -162,7 +162,7 @@ pub struct Cli {
     #[arg(value_name("PATH"), value_hint(ValueHint::AnyPath))]
     pub params: Option<Vec<String>>,
 
-    /// Output the directory tree as json to the current directory
+    /// Write the directory tree as JSON to standard output.
     #[arg(short('j'), long)]
     pub output_json: bool,
 
