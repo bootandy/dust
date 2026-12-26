@@ -214,6 +214,35 @@ pub fn test_files0_from_flag_file() {
 }
 
 #[test]
+fn test_files_from_overrides_configured_files0_from() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let config = temp_dir.path().join("dust.toml");
+    std::fs::write(&config, "files0-from = 'configured-list'").unwrap();
+    std::fs::write(
+        temp_dir.path().join("configured-list"),
+        b"configured-target\0",
+    )
+    .unwrap();
+    std::fs::write(temp_dir.path().join("cli-list"), b"cli-target\n").unwrap();
+    std::fs::write(temp_dir.path().join("configured-target"), b"configured").unwrap();
+    std::fs::write(temp_dir.path().join("cli-target"), b"cli").unwrap();
+
+    let mut cmd = cargo_bin_cmd!("dust");
+    cmd.current_dir(temp_dir.path())
+        .args(["-P", "--config"])
+        .arg(&config);
+    let output = cmd.assert().success();
+    let stdout = str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(stdout.contains("configured-target"), "{stdout}");
+
+    cmd.args(["--files-from", "cli-list"]);
+    let output = cmd.assert().success();
+    let stdout = str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(stdout.contains("cli-target"), "{stdout}");
+    assert!(!stdout.contains("configured-target"), "{stdout}");
+}
+
+#[test]
 pub fn test_files_from_flag_stdin() {
     let mut cmd = cargo_bin_cmd!("dust");
     cmd.arg("-P").arg("--files-from").arg("-");
@@ -469,6 +498,29 @@ pub fn test_show_files_by_type_with_filetime() {
     assert!(!output.contains("2021-07-0"), "{output}");
 }
 
+// Unix only: see test_show_files_by_type_with_filetime above.
+#[cfg(target_family = "unix")]
+#[test]
+pub fn test_json_output_with_filetime() {
+    // With -m the node 'size' is a timestamp, so -j must print it as a time
+    // like the tree output does, not as a number of bytes.
+    use std::fs::File;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = tempfile::Builder::new().tempdir().unwrap();
+    let file = File::create(dir.path().join("a.log")).unwrap();
+    // Midday UTC, so the year and month are the same in every timezone
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1656676800))
+        .unwrap();
+
+    let output = build_command(vec!["-j", "-m", "m", dir.path().to_str().unwrap()]);
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let size = json["children"][0]["size"].as_str().unwrap();
+
+    // 1656676800 is 2022-07-01
+    assert!(size.starts_with("2022-07-0"), "{output}");
+}
+
 #[test]
 pub fn test_handle_duplicate_names() {
     // Check that even if we run on a multiple directories with the same name
@@ -532,4 +584,133 @@ pub fn test_sparse_file_size_on_windows() {
     };
     assert_eq!(size_shown(&["-c", "-o", "b"]), "0B");
     assert_eq!(size_shown(&["-c", "-o", "b", "-s"]), "104857600B");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+pub fn test_shared_blocks_counts_clones_once() {
+    use std::process::Command;
+
+    let dir = tempfile::Builder::new().tempdir().unwrap();
+    let original = dir.path().join("original");
+    std::fs::write(&original, vec![7u8; 100_000]).unwrap();
+    // `cp -c` makes an APFS clone that shares the original's blocks
+    let status = Command::new("cp")
+        .arg("-c")
+        .arg(&original)
+        .arg(dir.path().join("clone"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // With -d 0 the only line is the total, and its first word the size
+    let total = |args: Vec<&str>| -> u64 {
+        let output = build_command([vec!["-c", "-b", "-o", "b", "-d", "0"], args].concat());
+        output
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches('B')
+            .parse()
+            .unwrap()
+    };
+    let path = dir.path().to_str().unwrap();
+    let file_size = total(vec![original.to_str().unwrap()]);
+    let counted_twice = total(vec![path]);
+    let counted_once = total(vec!["--shared-blocks", path]);
+
+    assert_eq!(counted_twice - counted_once, file_size);
+}
+
+// A hole maps to device offset -1; reading it as a real extent overflowed.
+// Only files that may share blocks get their extents read, so clone it.
+#[cfg(all(target_os = "macos", feature = "exact-shared-blocks"))]
+#[test]
+pub fn test_shared_blocks_cloned_sparse_file() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::process::Command;
+
+    let dir = tempfile::Builder::new().tempdir().unwrap();
+    let sparse = dir.path().join("sparse");
+    let mut file = std::fs::File::create(&sparse).unwrap();
+    file.seek(SeekFrom::Start(50 * 1024 * 1024)).unwrap();
+    file.write_all(&[7u8; 4096]).unwrap();
+    drop(file);
+    let status = Command::new("cp")
+        .arg("-c")
+        .arg(&sparse)
+        .arg(dir.path().join("clone"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let total = |args: Vec<&str>| -> u64 {
+        let output = build_command([vec!["-c", "-b", "-o", "b", "-d", "0"], args].concat());
+        output
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches('B')
+            .parse()
+            .unwrap()
+    };
+    let path = dir.path().to_str().unwrap();
+    let file_size = total(vec![sparse.to_str().unwrap()]);
+    let counted_twice = total(vec![path]);
+    let counted_once = total(vec!["--shared-blocks", path]);
+
+    assert_eq!(counted_twice - counted_once, file_size);
+}
+
+// Needs a btrfs or XFS mount: run with
+// `DUST_REFLINK_DIR=<dir on that mount> cargo test -- --ignored shared_blocks`
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a reflink-capable filesystem in DUST_REFLINK_DIR"]
+pub fn test_shared_blocks_counts_reflinks_once() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::process::Command;
+
+    let root = std::env::var("DUST_REFLINK_DIR").expect("DUST_REFLINK_DIR is not set");
+    let dir = tempfile::Builder::new().tempdir_in(root).unwrap();
+    let original = dir.path().join("original");
+    let mut file = std::fs::File::create(&original).unwrap();
+    file.write_all(&[7u8; 1024 * 1024]).unwrap();
+    // Unwritten data has no physical address yet (delayed allocation)
+    file.sync_all().unwrap();
+    for clone in ["clone", "partial"] {
+        let status = Command::new("cp")
+            .arg("--reflink=always")
+            .arg(&original)
+            .arg(dir.path().join(clone))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    // Rewrite one 4 KiB block of `partial`, which unshares just that block
+    let mut partial = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("partial"))
+        .unwrap();
+    partial.seek(SeekFrom::Start(64 * 1024)).unwrap();
+    partial.write_all(&[9u8; 4096]).unwrap();
+    partial.sync_all().unwrap();
+
+    let total = |args: Vec<&str>| -> u64 {
+        let output = build_command([vec!["-c", "-b", "-o", "b", "-d", "0"], args].concat());
+        output
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches('B')
+            .parse()
+            .unwrap()
+    };
+    let path = dir.path().to_str().unwrap();
+    let file_size = total(vec![original.to_str().unwrap()]);
+    let counted_thrice = total(vec![path]);
+    let counted_once = total(vec!["--shared-blocks", path]);
+
+    // The clone is free; the partial clone costs only its rewritten block
+    assert_eq!(counted_thrice - counted_once, 2 * file_size - 4096);
 }
