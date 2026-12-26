@@ -123,8 +123,13 @@ fn configured_depth_and_cli_depth_are_allowed() {
 }
 
 #[test]
-fn configured_invert_filter_and_cli_filter_are_allowed() {
-    assert_allowed(r"invert-filter = ['\.tmp$']", &["--filter", r"\.rs$"]);
+fn configured_invert_filter_conflicts_with_cli_filter() {
+    assert_conflict(
+        r"invert-filter = ['\.tmp$']",
+        &["--filter", r"\.rs$"],
+        "--invert-filter",
+        "--filter",
+    );
 }
 
 #[test]

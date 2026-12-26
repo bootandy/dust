@@ -55,6 +55,12 @@ impl Config {
             return Err("--only-dir cannot be used with --only-file");
         }
 
+        if options.filter.is_some()
+            && (self.invert_filter.is_some() || options.invert_filter.is_some())
+        {
+            return Err("--filter cannot be used with --invert-filter");
+        }
+
         if options.file_types {
             if self.depth.is_some() || options.depth.is_some() {
                 return Err("--file-types cannot be used with --depth");
