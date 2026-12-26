@@ -166,3 +166,90 @@ pub fn test_recursive_sym_link() {
     assert!(output.contains(a.as_str()));
     assert!(output.contains(b.as_str()));
 }
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_recursive_sym_link_with_dereference_skips_repeated_directory() {
+    let dir = Builder::new().tempdir().unwrap();
+    let dir_s = dir.path().to_str().unwrap();
+    let file = build_temp_file(&dir);
+    assert!(file.exists());
+
+    let link_name = dir.path().join("loop");
+    link_it(link_name.clone(), dir_s, true);
+
+    let mut cmd = cargo_bin_cmd!("dust");
+    let output = cmd
+        .env("USERPROFILE", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .timeout(std::time::Duration::from_secs(10))
+        .args(["-L", "-p", "-c", "-w", "999", dir_s])
+        .unwrap()
+        .stdout;
+    let output = str::from_utf8(&output).unwrap();
+
+    assert_eq!(
+        output.matches("notes.txt").count(),
+        1,
+        "expected the loop target to be visited once, got:\n{}",
+        output
+    );
+    assert!(
+        !output.contains(&format!("{}/loop", dir_s)),
+        "expected the repeated directory to be skipped, got:\n{}",
+        output
+    );
+}
+
+#[cfg(windows)]
+#[test]
+pub fn test_recursive_junction_with_dereference_skips_repeated_directory() {
+    let dir = Builder::new().tempdir().unwrap();
+    let dir_s = dir.path().to_str().unwrap();
+    let file = build_temp_file(&dir);
+    assert!(file.exists());
+
+    let link_name = dir.path().join("loop");
+    let junction = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link_name)
+        .arg(dir_s)
+        .output();
+    match junction {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            eprintln!(
+                "skipping junction test: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        Err(error) => {
+            eprintln!("skipping junction test: {error}");
+            return;
+        }
+    }
+
+    let mut cmd = cargo_bin_cmd!("dust");
+    let output = cmd
+        .env("USERPROFILE", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .timeout(std::time::Duration::from_secs(10))
+        .args(["-L", "-p", "-c", "-w", "999", dir_s])
+        .unwrap()
+        .stdout;
+    let output = str::from_utf8(&output).unwrap();
+
+    assert_eq!(
+        output.matches("notes.txt").count(),
+        1,
+        "expected the loop target to be visited once, got:\n{}",
+        output
+    );
+    let loop_path = link_name.to_str().unwrap();
+    assert!(
+        !output.contains(loop_path),
+        "expected the repeated directory to be skipped, got:\n{}",
+        output
+    );
+}
