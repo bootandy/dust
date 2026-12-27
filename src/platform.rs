@@ -173,7 +173,7 @@ pub fn get_metadata<P: AsRef<Path>>(
         let h = handle_from_path_limited(path).ok()?;
         let info = information(&h).ok()?;
 
-        if use_apparent_size {
+        if !use_apparent_size {
             use filesize::PathExt;
             Some((
                 path.size_on_disk().ok()?,
@@ -227,6 +227,7 @@ pub fn tuple_from_metadata(
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x00000200;
+    const FILE_ATTRIBUTE_COMPRESSED: u32 = 0x00000800;
     const FILE_ATTRIBUTE_PINNED: u32 = 0x00080000;
     const FILE_ATTRIBUTE_UNPINNED: u32 = 0x00100000;
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x00040000;
@@ -239,12 +240,14 @@ pub fn tuple_from_metadata(
         | FILE_ATTRIBUTE_RECALL_ON_OPEN
         | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
         | FILE_ATTRIBUTE_OFFLINE;
+    const DISK_SIZE_DIFFERS: u32 = IS_PROBABLY_ONEDRIVE | FILE_ATTRIBUTE_COMPRESSED;
     let attr_filtered = md.file_attributes()
         & !(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM);
-    if ((attr_filtered & FILE_ATTRIBUTE_ARCHIVE) != 0
-        || (attr_filtered & FILE_ATTRIBUTE_DIRECTORY) != 0
-        || md.file_attributes() == FILE_ATTRIBUTE_NORMAL)
-        && !((attr_filtered & IS_PROBABLY_ONEDRIVE != 0) && use_apparent_size)
+    // Directories can have these attributes too, but the expensive path can't open them
+    if (attr_filtered & FILE_ATTRIBUTE_DIRECTORY) != 0
+        || (((attr_filtered & FILE_ATTRIBUTE_ARCHIVE) != 0
+            || md.file_attributes() == FILE_ATTRIBUTE_NORMAL)
+            && (use_apparent_size || (attr_filtered & DISK_SIZE_DIFFERS) == 0))
     {
         Some((
             md.len(),
