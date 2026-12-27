@@ -31,7 +31,7 @@ Exclude any file or directory with this path
 Exclude any file or directory with a regex matching that listed in this file, the file entries will be added to the ignore regexs provided by \-\-invert_filter
 .TP
 \fB\-\-rsync\-filter\fR \fI<FILE>\fR
-Read ordered rsync\-style + and \- rules from one file. Supports / anchors, directory suffixes, * and ? within a path component
+Read ordered rsync\-style + and \- rules from one file. Supports / anchors, directory suffixes, * and ? within a path component. Like rsync, it does not look inside excluded directories
 .TP
 \fB\-L\fR, \fB\-\-dereference\-links\fR
 dereference sym links \- Treat sym links as directories and go into them

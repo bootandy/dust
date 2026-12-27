@@ -535,7 +535,8 @@ fn process_entry<'scope>(
             walk_data.rsync_rules,
             &path,
             pending.depth,
-            file_type.is_dir(),
+            file_type.is_dir()
+                || (walk_data.follow_links && file_type.is_symlink() && path.is_dir()),
         )
     {
         return None;

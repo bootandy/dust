@@ -56,6 +56,29 @@ fn rsync_filter_matches_relative_to_each_root_in_rule_order() {
     assert!(!output.contains("ignored"));
 }
 
+#[cfg(unix)]
+#[test]
+fn rsync_filter_directory_rules_match_followed_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("rules");
+    std::fs::write(&rules, "- cache/\n- file_link/\n").unwrap();
+    let root = dir.path().join("data");
+    let target = dir.path().join("target");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("inside"), b"data").unwrap();
+    std::os::unix::fs::symlink(&target, root.join("cache")).unwrap();
+    std::os::unix::fs::symlink(target.join("inside"), root.join("file_link")).unwrap();
+
+    let args = ["-c", "--rsync-filter", rules.to_str().unwrap()];
+    let output = build_command([&args[..], &["-L", root.to_str().unwrap()]].concat());
+    assert!(!output.contains("cache"));
+    assert!(output.contains("file_link"));
+
+    let output = build_command([&args[..], &[root.to_str().unwrap()]].concat());
+    assert!(output.contains("cache"));
+}
+
 #[test]
 fn test_filetime_output_uses_unix_timestamp() {
     let temp_dir = tempfile::tempdir().unwrap();
