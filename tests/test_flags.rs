@@ -586,6 +586,60 @@ pub fn test_sparse_file_size_on_windows() {
     assert_eq!(size_shown(&["-c", "-o", "b", "-s"]), "104857600B");
 }
 
+#[cfg(target_family = "windows")]
+#[test]
+pub fn test_compressed_file_size_on_windows() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("compressed.bin");
+    std::fs::write(&file, vec![0; 4 << 20]).unwrap();
+    let status = Command::new("compact")
+        .arg("/c")
+        .arg(&file)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+
+    let size_shown = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push(dir.path().to_str().unwrap());
+        let output = build_command(args);
+        let line = output
+            .lines()
+            .find(|l| l.contains("compressed.bin"))
+            .unwrap();
+        line.split_whitespace().next().unwrap().to_owned()
+    };
+    // NTFS allocates no clusters for a compressed file that is all zeros
+    assert_eq!(size_shown(&["-c", "-o", "b"]), "0B");
+    assert_eq!(size_shown(&["-c", "-o", "b", "-s"]), "4194304B");
+}
+
+#[cfg(target_family = "windows")]
+#[test]
+pub fn test_onedrive_directory_is_shown_on_windows() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    // OneDrive pins directories that are always kept on the device
+    let pinned = dir.path().join("pinned");
+    std::fs::create_dir(&pinned).unwrap();
+    std::fs::write(pinned.join("inside.bin"), "x").unwrap();
+    let status = Command::new("attrib")
+        .arg("+P")
+        .arg(&pinned)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+
+    let path = dir.path().to_str().unwrap();
+    assert!(build_command(vec!["-c", path]).contains("inside.bin"));
+    assert!(build_command(vec!["-c", "-s", path]).contains("inside.bin"));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 pub fn test_shared_blocks_counts_clones_once() {
