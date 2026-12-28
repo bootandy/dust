@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::DAY_SECONDS;
 
@@ -72,7 +72,14 @@ pub fn normalize_path<P: AsRef<Path>>(path: P) -> PathBuf {
     // 3. removing trailing extra separators and '.' ("current directory") path segments
     // * `Path.components()` does all the above work; ref: <https://doc.rust-lang.org/std/path/struct.Path.html#method.components>
     // 4. changing to os preferred separator (automatically done by recollecting components back into a PathBuf)
-    path.as_ref().components().collect()
+    // `components()` keeps a leading '.' (e.g. "./a"), so strip it ourselves:
+    // "./a" and "a" must compare equal, or simplify_dir_names keeps both and
+    // the same files get counted twice. A lone "." is kept as-is.
+    let mut components = path.as_ref().components().peekable();
+    if matches!(components.peek(), Some(Component::CurDir)) && components.clone().count() > 1 {
+        components.next();
+    }
+    components.collect()
 }
 
 // Canonicalize the path only if it is an absolute path
@@ -119,6 +126,18 @@ pub fn is_filtered_out_due_to_invert_regex(filter_regex: &[Regex], dir: &Path) -
 fn is_a_parent_of<P: AsRef<Path>>(parent: P, child: P) -> bool {
     let parent = parent.as_ref();
     let child = child.as_ref();
+    if parent == Path::new(".") {
+        // "." contains every relative path that does not escape it via "..",
+        // even though "a".starts_with(".") is false.
+        let mut components = child.components();
+        return match components.next() {
+            Some(Component::Normal(_)) => true,
+            Some(Component::CurDir) => {
+                matches!(components.next(), Some(Component::Normal(_)))
+            }
+            _ => false,
+        };
+    }
     child.starts_with(parent) && !parent.starts_with(child)
 }
 
@@ -182,6 +201,29 @@ mod tests {
         correct.insert(PathBuf::from("src"));
         correct.insert(PathBuf::from("src_v2"));
         assert_eq!(simplify_dir_names(&["src/", "src_v2"]), correct);
+    }
+
+    #[test]
+    fn test_simplify_dir_leading_dot() {
+        // "./a" and "a" are the same directory, and "." contains "a":
+        // keeping both would count the same files twice.
+        assert_eq!(
+            simplify_dir_names(&["./a", "a"]),
+            HashSet::from([PathBuf::from("a")])
+        );
+        assert_eq!(
+            simplify_dir_names(&["./a", "a/b"]),
+            HashSet::from([PathBuf::from("a")])
+        );
+        assert_eq!(
+            simplify_dir_names(&[".", "a"]),
+            HashSet::from([PathBuf::from(".")])
+        );
+        // But "." does not contain paths outside the current directory.
+        assert_eq!(
+            simplify_dir_names(&[".", "../a"]),
+            HashSet::from([PathBuf::from("."), PathBuf::from("../a")])
+        );
     }
 
     #[test]
