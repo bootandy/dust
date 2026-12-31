@@ -118,6 +118,8 @@ impl PIndicator {
 
         let time_info_thread = std::thread::spawn(move || {
             let mut progress_char_i: usize = 0;
+            // Drawing is best effort: if stderr can't be written (a full
+            // disk, a closed pipe) carry on, so the results still print.
             let mut stderr = std::io::stderr();
             let mut msg = "".to_string();
 
@@ -128,7 +130,7 @@ impl PIndicator {
             {
                 // Clear the text written by 'write!'& Return at the start of line
                 let clear = format!("\r{:width$}", " ", width = msg.len());
-                write!(stderr, "{clear}").unwrap();
+                let _ = write!(stderr, "{clear}");
                 let prog_char = PROGRESS_CHARS[progress_char_i];
 
                 msg = match data.state.load(ORDERING) {
@@ -137,17 +139,17 @@ impl PIndicator {
                     _ => panic!("Unknown State"),
                 };
 
-                write!(stderr, "\r{msg}").unwrap();
-                stderr.flush().unwrap();
+                let _ = write!(stderr, "\r{msg}");
+                let _ = stderr.flush();
 
                 progress_char_i += 1;
                 progress_char_i %= PROGRESS_CHARS_LEN;
             }
 
             let clear = format!("\r{:width$}", " ", width = msg.len());
-            write!(stderr, "{clear}").unwrap();
-            write!(stderr, "\r").unwrap();
-            stderr.flush().unwrap();
+            let _ = write!(stderr, "{clear}");
+            let _ = write!(stderr, "\r");
+            let _ = stderr.flush();
         });
         self.thread = Some((stop_handler, time_info_thread))
     }
