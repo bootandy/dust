@@ -474,8 +474,8 @@ fn read_paths_from_source(path: &str, null_terminated: bool) -> Vec<String> {
             vec![".".to_owned()]
         }
         Err(Some(msg)) => {
-            eprintln!("Failed to read file: {msg}");
-            vec![".".to_owned()]
+            eprintln!("Failed to read file {path}: {msg}");
+            process::exit(1)
         }
     }
 }
