@@ -705,12 +705,14 @@ fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
             (parent, std::mem::take(&mut *children_guard))
         };
         let cached = pending.cached_metadata.get().copied().flatten();
+        // A root given on the command line can be a file, which --filecount has to count.
+        let is_file = walk_data.by_filecount && pending.depth == 0 && pending.dir.is_file();
         node_to_push = build_node(
             pending.dir.clone(),
             children,
             cached,
             pending.is_symlink,
-            false,
+            is_file,
             pending.depth,
             walk_data,
         );

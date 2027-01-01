@@ -678,3 +678,26 @@ pub fn test_shared_blocks_counts_reflinks_once() {
     // The clone is free; the partial clone costs only its rewritten block
     assert_eq!(counted_thrice - counted_once, 2 * file_size - 4096);
 }
+
+#[test]
+fn test_filecount_counts_a_file_given_as_an_argument() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let first = temp_dir.path().join("first.txt");
+    let second = temp_dir.path().join("second.txt");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+
+    let output = build_command(vec![
+        "-c",
+        "-b",
+        "-f",
+        first.to_str().unwrap(),
+        second.to_str().unwrap(),
+    ]);
+
+    let counts: Vec<&str> = output
+        .lines()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(counts, ["1", "1", "2"]);
+}
