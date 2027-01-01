@@ -214,6 +214,23 @@ pub fn test_files0_from_flag_file() {
 }
 
 #[test]
+fn test_files_from_fails_when_list_cannot_be_read() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    std::fs::write(temp_dir.path().join("not-utf8"), [0xff]).unwrap();
+
+    for flag in ["--files-from", "--files0-from"] {
+        for list in ["missing", "not-utf8"] {
+            let mut cmd = cargo_bin_cmd!("dust");
+            cmd.current_dir(temp_dir.path()).args(["-P", flag, list]);
+            let output = cmd.assert().code(1).stdout("");
+            let stderr = str::from_utf8(&output.get_output().stderr).unwrap();
+            let expected = format!("Failed to read file {list}: ");
+            assert!(stderr.contains(&expected), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn test_files_from_overrides_configured_files0_from() {
     let temp_dir = tempfile::tempdir().unwrap();
     let config = temp_dir.path().join("dust.toml");
