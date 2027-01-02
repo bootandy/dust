@@ -105,8 +105,8 @@ pub fn is_filtered_out_due_to_file_time(
         Some((Operator::Equal, bound_time)) => {
             !(actual_time >= *bound_time && actual_time < *bound_time + DAY_SECONDS)
         }
-        Some((Operator::GreaterThan, bound_time)) => actual_time < *bound_time,
-        Some((Operator::LessThan, bound_time)) => actual_time > *bound_time,
+        Some((Operator::GreaterThan, bound_time)) => actual_time <= *bound_time,
+        Some((Operator::LessThan, bound_time)) => actual_time >= *bound_time,
     }
 }
 
@@ -125,6 +125,20 @@ fn is_a_parent_of<P: AsRef<Path>>(parent: P, child: P) -> bool {
 mod tests {
     #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn test_file_time_filter_boundaries() {
+        let bound = DAY_SECONDS;
+        let matches = |op, time| !is_filtered_out_due_to_file_time(&Some((op, bound)), time);
+
+        assert!(matches(Operator::LessThan, bound - 1));
+        assert!(!matches(Operator::LessThan, bound));
+        assert!(!matches(Operator::GreaterThan, bound));
+        assert!(matches(Operator::GreaterThan, bound + 1));
+
+        assert!(matches(Operator::Equal, bound));
+        assert!(!matches(Operator::Equal, bound + DAY_SECONDS));
+    }
 
     #[test]
     fn test_simplify_dir() {
